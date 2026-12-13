@@ -8324,3 +8324,51 @@ export function saveCustomGearbox(gearbox: GearboxSpec): void {
 export function getFullGearboxCatalog(): GearboxSpec[] {
   return [...defaultGearboxCatalog, ...getCustomGearboxes()];
 }
+
+export function exportCustomCatalog(): string {
+  const payload = {
+    format: 'MotionSize-OEM-Catalog',
+    version: '3.0',
+    exportDate: new Date().toISOString(),
+    motors: getCustomMotors(),
+    drives: getCustomDrives(),
+    gearboxes: getCustomGearboxes()
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function importCustomCatalog(jsonStr: string): { success: boolean; motorsCount: number; drivesCount: number; gearboxesCount: number; error?: string } {
+  try {
+    const data = JSON.parse(jsonStr);
+    const motors = Array.isArray(data.motors) ? data.motors : [];
+    const drives = Array.isArray(data.drives) ? data.drives : [];
+    const gearboxes = Array.isArray(data.gearboxes) ? data.gearboxes : [];
+
+    motors.forEach((m: MotorSpec) => {
+      if (m && m.model && m.vendor) saveCustomMotor(m);
+    });
+
+    drives.forEach((d: DriveSpec) => {
+      if (d && d.model && d.vendor) saveCustomDrive(d);
+    });
+
+    gearboxes.forEach((g: GearboxSpec) => {
+      if (g && g.model && g.vendor) saveCustomGearbox(g);
+    });
+
+    return {
+      success: true,
+      motorsCount: motors.length,
+      drivesCount: drives.length,
+      gearboxesCount: gearboxes.length
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      motorsCount: 0,
+      drivesCount: 0,
+      gearboxesCount: 0,
+      error: err.message || 'Invalid OEM Catalog JSON format'
+    };
+  }
+}

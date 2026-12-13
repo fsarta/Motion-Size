@@ -100,6 +100,21 @@ const getUniqueAxisName = (group: TreeNode, baseName: string, ignoreId: string |
   return name;
 };
 
+const recordHistory = (state: any) => {
+  if (!state.history) {
+    state.history = { past: [], future: [] };
+  }
+  const pastState = {
+    data: JSON.parse(JSON.stringify(state.data)),
+    camTables: JSON.parse(JSON.stringify(state.camTables))
+  };
+  state.history.past.push(pastState);
+  if (state.history.past.length > 50) {
+    state.history.past.shift();
+  }
+  state.history.future = [];
+};
+
 export const useProjectStore = create<ProjectState>()(
   immer((set, get) => ({
     data: startData,
@@ -161,16 +176,16 @@ export const useProjectStore = create<ProjectState>()(
       }
     }),
 
-    setData: (data) => set((state) => { state.saveHistoryState(); state.data = data; }),
+    setData: (data) => set((state) => { recordHistory(state); state.data = data; }),
     setSelectedNodeId: (id) => set({ selectedNodeId: id }),
     setClipboard: (clipboard) => set({ clipboard }),
     setNodeToDelete: (node) => set({ nodeToDelete: node }),
     setIsCamManagerOpen: (isCamManagerOpen) => set({ isCamManagerOpen }),
     setIsWizardOpen: (isWizardOpen) => set({ isWizardOpen }),
-    setCamTables: (camTables) => set((state) => { state.saveHistoryState(); state.camTables = camTables; }),
+    setCamTables: (camTables) => set((state) => { recordHistory(state); state.camTables = camTables; }),
 
     addCamTable: (name) => set((state) => {
-      state.saveHistoryState();
+      recordHistory(state);
       state.camTables.push({
         id: `cam_${crypto.randomUUID()}`,
         name,
@@ -183,12 +198,12 @@ export const useProjectStore = create<ProjectState>()(
     }),
 
     deleteCamTable: (id) => set((state) => {
-      state.saveHistoryState();
+      recordHistory(state);
       state.camTables = state.camTables.filter(t => t.id !== id);
     }),
 
     updateCamTable: (id, updated) => set((state) => {
-      state.saveHistoryState();
+      recordHistory(state);
       const idx = state.camTables.findIndex(t => t.id === id);
       if (idx !== -1) state.camTables[idx] = updated;
     }),
@@ -201,7 +216,7 @@ export const useProjectStore = create<ProjectState>()(
     }),
 
     updateNode: (id, newParams) => set((state) => {
-      state.saveHistoryState();
+      recordHistory(state);
       const node = findNode(state.data, id);
       if (node) {
         if (newParams.axisName !== undefined && node.type === 'axis') {
@@ -218,7 +233,7 @@ export const useProjectStore = create<ProjectState>()(
     }),
 
     addAxis: () => set((state) => {
-      state.saveHistoryState();
+      recordHistory(state);
       let targetGroup = findNode(state.data, state.selectedNodeId);
       if (!targetGroup || targetGroup.type !== 'group') {
           targetGroup = state.data.find((n: any) => n.type === 'group') || state.data[0];
@@ -245,7 +260,7 @@ export const useProjectStore = create<ProjectState>()(
     }),
 
     addWizardAxis: (params) => set((state) => {
-      state.saveHistoryState();
+      recordHistory(state);
       let targetGroup = state.data.find((n: any) => n.type === 'group') || state.data[0];
       if (targetGroup && targetGroup.children) {
         const axisLabel = getUniqueAxisName(targetGroup, params.axisName || 'Axis');
@@ -268,7 +283,7 @@ export const useProjectStore = create<ProjectState>()(
 
 
     addGroup: () => set((state) => {
-      state.saveHistoryState();
+      recordHistory(state);
       const newGroup: TreeNode = {
         id: `group_${crypto.randomUUID()}`,
         label: `Power Group ${state.data.length + 1}`,
@@ -283,7 +298,7 @@ export const useProjectStore = create<ProjectState>()(
 
     deleteNode: () => set((state) => {
       if (!state.nodeToDelete) return;
-      state.saveHistoryState();
+      recordHistory(state);
       const idToDelete = state.nodeToDelete.id;
       
       const removeRecursive = (nodes: TreeNode[]) => {
@@ -308,7 +323,7 @@ export const useProjectStore = create<ProjectState>()(
 
     pasteNode: (targetId) => set((state) => {
       if (!state.clipboard) return;
-      state.saveHistoryState();
+      recordHistory(state);
       
       if (state.clipboard.isCut) {
         const idToRemove = state.clipboard.node.id;
@@ -354,7 +369,7 @@ export const useProjectStore = create<ProjectState>()(
       const draggedNode = findNode(state.data, draggedId);
       if (!draggedNode) return;
       
-      state.saveHistoryState();
+      recordHistory(state);
 
       
       // JSON clone the dragged node to insert it later

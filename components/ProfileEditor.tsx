@@ -1,9 +1,10 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Plus, Trash2, Lock, Unlock, CheckSquare, Square, Activity, AlertCircle, Timer, Gauge as GaugeIcon, Info } from 'lucide-react';
+import { Plus, Trash2, Lock, Unlock, CheckSquare, Square, Activity, AlertCircle, Timer, Gauge as GaugeIcon, Info, Download } from 'lucide-react';
 import { UnitInput, InputGroup, Select, SectionHeader } from './Common';
 import { UnitType } from '../utils/unitConversion';
 import { MotionSegment, TimePoint, ProfileType, SegmentType, CalcTarget, SizingMetrics } from '../types';
+import { exportMotionProfileToCSV, downloadCSV } from '../utils/exportUtils';
 
 type TraceType = 'pos' | 'vel' | 'acc' | 'jerk' | 'torque' | 'masterPos';
 
@@ -309,7 +310,7 @@ export const ProfileEditor = ({
                     <div className={`space-y-1 ${isReadOnly ? 'pointer-events-none opacity-60' : ''}`}>
                         <SectionHeader title="Segment Detail (Relative Values)" />
                         <InputGroup label="Motion Law">
-                            <Select value={selectedSeg.type} options={['Accel/Decel', 'Trapezoid', 'Triangle', 'S-Curve', 'Sine', 'Dwell/Traverse']} 
+                            <Select value={selectedSeg.type} options={['Accel/Decel', 'Trapezoid', 'Triangle', 'S-Curve', '7-Segment S-Curve', 'Poly7', 'Sine', 'Dwell/Traverse']} 
                                 onChange={e => updateSegment(selectedSeg.id, 'type', e.target.value as SegmentType)} />
                         </InputGroup>
                         <div className="h-2"></div>
@@ -413,9 +414,25 @@ export const ProfileEditor = ({
                 <Activity size={14} className="text-win-blue" />
                 <span className="text-[10px] font-bold text-gray-700 uppercase tracking-widest">System Dynamics Analysis</span>
              </div>
-             <div className="bg-white border border-win-border px-3 py-1 flex items-center space-x-2 shadow-sm">
-                <div className="text-[10px] text-gray-500 font-bold uppercase">Position @ Time:</div>
-                <div className="font-mono text-win-blue font-bold text-sm">{cursorTime !== null ? cursorTime.toFixed(4) : '0.0000'} s</div>
+             <div className="flex items-center space-x-2">
+                <button
+                  onClick={() => {
+                    if (timeSeries.length > 0) {
+                      const csv = exportMotionProfileToCSV(timeSeries, params?.axisName || 'Axis');
+                      downloadCSV(csv, `${(params?.axisName || 'MotionProfile').replace(/[^a-zA-Z0-9_]/g, '_')}_timeseries.csv`);
+                    }
+                  }}
+                  disabled={timeSeries.length === 0}
+                  className="flex items-center space-x-1 px-2 py-0.5 bg-white border border-win-border hover:bg-gray-50 disabled:opacity-40 text-gray-700 rounded-sm text-[10px] font-bold shadow-sm"
+                  title="Export High-Resolution Time Series to CSV"
+                >
+                  <Download size={11} className="text-emerald-600" />
+                  <span>Export Profile CSV</span>
+                </button>
+                <div className="bg-white border border-win-border px-3 py-1 flex items-center space-x-2 shadow-sm">
+                  <div className="text-[10px] text-gray-500 font-bold uppercase">Position @ Time:</div>
+                  <div className="font-mono text-win-blue font-bold text-sm">{cursorTime !== null ? cursorTime.toFixed(4) : '0.0000'} s</div>
+                </div>
              </div>
           </div>
           <div className="flex-1 overflow-y-auto bg-white border border-win-border">

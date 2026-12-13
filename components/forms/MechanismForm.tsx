@@ -253,10 +253,217 @@ const MechanismVisualizer = ({ type, angle }: { type: string, angle: number }) =
   );
 };
 
+/* --- Inline Smart Calculator Popover --- */
+const InlineSmartCalculator = ({
+  fieldKey,
+  label,
+  initialValue,
+  onApply,
+  onOpenFullModal,
+  onClose
+}: {
+  fieldKey: string;
+  label: string;
+  initialValue: any;
+  onApply: (val: string) => void;
+  onOpenFullModal: () => void;
+  onClose: () => void;
+}) => {
+  const isInertia = fieldKey.toLowerCase().includes('inertia');
+  const isFriction = fieldKey === 'frictionCoeff';
+  const isRatio = fieldKey === 'ratio';
+
+  // Inertia local state: Solid Cylinder calculation
+  const [diaMm, setDiaMm] = useState<number>(30);
+  const [lenMm, setLenMm] = useState<number>(200);
+  const [material, setMaterial] = useState<'steel' | 'aluminum' | 'pom'>('steel');
+
+  const DENSITY = {
+    steel: 7.85,      // g/cm3
+    aluminum: 2.70,   // g/cm3
+    pom: 1.41         // g/cm3
+  };
+
+  const calculatedInertiaKgCm2 = useMemo(() => {
+    const rCm = diaMm / 20;
+    const lCm = lenMm / 10;
+    const volCm3 = Math.PI * rCm * rCm * lCm;
+    const massKg = (volCm3 * DENSITY[material]) / 1000;
+    const J = 0.5 * massKg * (rCm * rCm);
+    return parseFloat(J.toFixed(3));
+  }, [diaMm, lenMm, material]);
+
+  const calculatedMassKg = useMemo(() => {
+    const rCm = diaMm / 20;
+    const lCm = lenMm / 10;
+    const volCm3 = Math.PI * rCm * rCm * lCm;
+    return parseFloat(((volCm3 * DENSITY[material]) / 1000).toFixed(2));
+  }, [diaMm, lenMm, material]);
+
+  // Transmission Ratio local state: z1, z2
+  const [z1, setZ1] = useState<number>(20);
+  const [z2, setZ2] = useState<number>(60);
+  const calculatedRatio = useMemo(() => {
+    return z1 > 0 ? parseFloat((z2 / z1).toFixed(2)) : 1;
+  }, [z1, z2]);
+
+  return (
+    <div className="absolute right-0 top-8 z-50 w-72 bg-white border border-blue-400 rounded shadow-xl p-3 text-xs text-slate-800 space-y-2">
+      <div className="flex items-center justify-between border-b pb-1.5">
+        <span className="font-bold text-blue-900 flex items-center space-x-1">
+          <Calculator size={13} className="text-blue-600 mr-1" />
+          <span>Quick {label}</span>
+        </span>
+        <button onClick={onClose} className="text-gray-400 hover:text-gray-700 font-bold p-0.5">✕</button>
+      </div>
+
+      {isInertia && (
+        <div className="space-y-2">
+          <div className="text-[10px] text-gray-500 font-bold uppercase">Solid Cylinder Geometry</div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] text-gray-500 block">Diameter (mm)</label>
+              <input 
+                type="number" 
+                value={diaMm} 
+                onChange={e => setDiaMm(Math.max(1, Number(e.target.value)))}
+                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] text-gray-500 block">Length (mm)</label>
+              <input 
+                type="number" 
+                value={lenMm} 
+                onChange={e => setLenMm(Math.max(1, Number(e.target.value)))}
+                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-[10px] text-gray-500 block">Material</label>
+            <select 
+              value={material} 
+              onChange={e => setMaterial(e.target.value as any)}
+              className="w-full border border-gray-300 rounded px-1 py-0.5 text-xs bg-white"
+            >
+              <option value="steel">Steel (7.85 g/cm³)</option>
+              <option value="aluminum">Aluminum (2.70 g/cm³)</option>
+              <option value="pom">Engineering Plastic / POM (1.41 g/cm³)</option>
+            </select>
+          </div>
+
+          <div className="p-1.5 bg-blue-50 border border-blue-200 rounded flex justify-between items-center text-[11px]">
+            <span className="text-blue-800">Mass: <strong>{calculatedMassKg} kg</strong></span>
+            <span className="font-bold text-blue-900 font-mono">J: {calculatedInertiaKgCm2} kg·cm²</span>
+          </div>
+
+          <div className="flex space-x-2 pt-1 border-t">
+            <button
+              onClick={onOpenFullModal}
+              className="flex-1 py-1 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded border border-gray-300 text-center"
+            >
+              Advanced Modal...
+            </button>
+            <button
+              onClick={() => onApply(String(calculatedInertiaKgCm2))}
+              className="flex-1 py-1 text-[10px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded text-center shadow-sm"
+            >
+              Apply J
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isFriction && (
+        <div className="space-y-2">
+          <div className="text-[10px] text-gray-500 font-bold uppercase">Industrial Guideway Presets (µ)</div>
+          <div className="space-y-1">
+            {[
+              { label: 'Ball Guideway (Lubricated)', val: '0.004' },
+              { label: 'Roller Guideway (Heavy Duty)', val: '0.006' },
+              { label: 'Turcite / PTFE on Steel', val: '0.05' },
+              { label: 'Bronze Bushing (Oil Lubricated)', val: '0.12' },
+              { label: 'Flat Conveyor Belt on Steel', val: '0.28' },
+              { label: 'Dry Steel on Steel', val: '0.35' }
+            ].map(preset => (
+              <button
+                key={preset.label}
+                onClick={() => onApply(preset.val)}
+                className="w-full text-left px-2 py-1 rounded bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 flex justify-between items-center transition-colors text-[11px]"
+              >
+                <span className="truncate">{preset.label}</span>
+                <span className="font-mono font-bold text-blue-700 shrink-0 ml-1">{preset.val}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="pt-1 border-t flex justify-between">
+            <button
+              onClick={onOpenFullModal}
+              className="w-full py-1 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded border border-gray-300 text-center"
+            >
+              Full Incline Friction Modal...
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isRatio && (
+        <div className="space-y-2">
+          <div className="text-[10px] text-gray-500 font-bold uppercase">Two-Stage Ratio (z2 / z1)</div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[10px] text-gray-500 block">Driving Teeth (z1)</label>
+              <input 
+                type="number" 
+                value={z1} 
+                onChange={e => setZ1(Math.max(1, Number(e.target.value)))}
+                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] text-gray-500 block">Driven Teeth (z2)</label>
+              <input 
+                type="number" 
+                value={z2} 
+                onChange={e => setZ2(Math.max(1, Number(e.target.value)))}
+                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="p-1.5 bg-blue-50 border border-blue-200 rounded flex justify-between items-center text-[11px]">
+            <span className="text-blue-800">Ratio:</span>
+            <span className="font-bold text-blue-900 font-mono text-sm">i = {calculatedRatio} : 1</span>
+          </div>
+
+          <div className="flex space-x-2 pt-1 border-t">
+            <button
+              onClick={onOpenFullModal}
+              className="flex-1 py-1 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded border border-gray-300 text-center"
+            >
+              Advanced Modal...
+            </button>
+            <button
+              onClick={() => onApply(String(calculatedRatio))}
+              className="flex-1 py-1 text-[10px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded text-center shadow-sm"
+            >
+              Apply Ratio
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p: any) => void }) => {
   const mechType = params.mechanismType || 'Ball Screw';
   const sections = MECHANISM_STRUCTURES[mechType] || MECHANISM_STRUCTURES['Ball Screw'];
   const [calculatorField, setCalculatorField] = useState<string | null>(null);
+  const [inlineCalcField, setInlineCalcField] = useState<string | null>(null);
 
   const handleChange = (key: string, value: any) => onUpdate({ [key]: value });
   const handleOpenCalculator = (key: string) => setCalculatorField(key);
@@ -343,7 +550,7 @@ export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p:
               
               <div className="space-y-2">
                 {section.fields.map((field) => (
-                  <div key={field.key} className="flex flex-col">
+                  <div key={field.key} className="flex flex-col relative">
                     <span className="text-[10px] font-semibold text-win-blue mb-0.5 flex justify-between items-center h-4">
                       {field.label}
                     </span>
@@ -352,9 +559,29 @@ export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p:
                       onChange={(val) => handleChange(field.key, val)}
                       type={field.unitType}
                       hasCalculator={field.hasCalculator}
-                      onCalculatorClick={() => handleOpenCalculator(field.key)}
+                      onCalculatorClick={() => {
+                        setInlineCalcField(inlineCalcField === field.key ? null : field.key);
+                      }}
                       unitAsTextbox={field.unitType === 'ratio'}
                     />
+
+                    {/* Inline Smart Popover */}
+                    {inlineCalcField === field.key && (
+                      <InlineSmartCalculator
+                        fieldKey={field.key}
+                        label={field.label}
+                        initialValue={params[field.key]}
+                        onApply={(val) => {
+                          handleChange(field.key, val);
+                          setInlineCalcField(null);
+                        }}
+                        onOpenFullModal={() => {
+                          setCalculatorField(field.key);
+                          setInlineCalcField(null);
+                        }}
+                        onClose={() => setInlineCalcField(null)}
+                      />
+                    )}
                   </div>
                 ))}
               </div>

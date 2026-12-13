@@ -1,9 +1,16 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Filter, AlertTriangle, Activity, Plus, CheckCircle2, XCircle, FileText, SlidersHorizontal, Eye, ShieldCheck, Ruler, Zap } from 'lucide-react';
+import { Search, Filter, AlertTriangle, Activity, Plus, CheckCircle2, XCircle, FileText, SlidersHorizontal, Eye, ShieldCheck, Ruler, Zap, Lock, Unlock, Leaf, Cable, Gauge, Coins, TrendingUp } from 'lucide-react';
 import { UnitInput, InputGroup, Select, SectionHeader } from '../Common';
 import { getFullMotorCatalog, getFullDriveCatalog, saveCustomMotor, saveCustomDrive } from '../../catalogData';
 import { MotorSpec, DriveSpec, SizingMetrics } from '../../types';
-import { calculateAxisDynamics, calculateThermalDerating, calculateEquivalentBearingLife } from '../../utils/physics';
+import { 
+  calculateAxisDynamics, 
+  calculateThermalDerating, 
+  calculateEquivalentBearingLife,
+  calculateHoldingBrakeVerification,
+  calculatePwmAndCableEffects,
+  calculateMotorLifeCycleCost
+} from '../../utils/physics';
 import { ComponentDatasheetModal } from '../modals/ComponentDatasheetModal';
 import { CatalogExplorerModal } from '../modals/CatalogExplorerModal';
 
@@ -42,20 +49,31 @@ const PerformanceBar = ({
 const TorqueSpeedCurve = ({ 
   motor, 
   req, 
-  derating = 1.0 
+  derating = 1.0,
+  ambientTemp = 40,
+  altitude = 1000,
+  initialBusVoltage = 540
 }: { 
   motor?: MotorSpec, 
   req: { ratedTorque: number; peakTorque: number; ratedSpeed: number; peakSpeed: number },
-  derating?: number
+  derating?: number,
+  ambientTemp?: number,
+  altitude?: number,
+  initialBusVoltage?: number
 }) => {
+  const [busVoltage, setBusVoltage] = useState<number>(initialBusVoltage);
   if (!motor) return null;
 
   const effectiveRatedTorque = motor.ratedTorque * derating;
-  const maxPlotSpeed = Math.max(motor.peakSpeed * 1.1, req.peakSpeed * 1.1, 4000);
-  const maxPlotTorque = Math.max(motor.peakTorque * 1.15, req.peakTorque * 1.15, 10);
+  const maxPlotSpeed = Math.max(motor.peakSpeed * 1.15, req.peakSpeed * 1.15, 4000);
+  const maxPlotTorque = Math.max(motor.peakTorque * 1.2, req.peakTorque * 1.2, 10);
 
-  const w = 460;
-  const h = 200;
+  const baseBusVoltage = 540;
+  const voltageRatio = Math.max(0.3, busVoltage / baseBusVoltage);
+  const cornerSpeed = motor.ratedSpeed * voltageRatio;
+
+  const w = 480;
+  const h = 210;
   const padL = 45;
   const padB = 30;
   const padT = 20;
@@ -80,13 +98,32 @@ const TorqueSpeedCurve = ({
 
   const pathS3 = `M ${pS3_0[0]} ${pS3_0[1]} L ${pS3_rated[0]} ${pS3_rated[1]} L ${pS3_peak[0]} ${pS3_peak[1]} L ${pS1_peak[0]} ${pS1_peak[1]} L ${pS1_rated[0]} ${pS1_rated[1]} L ${pS1_0[0]} ${pS1_0[1]} Z`;
 
+  // Voltage Saturation / Field Weakening Curve
+  const voltLimitPoints: Array<[number, number]> = [];
+  const numSteps = 24;
+  for (let i = 0; i <= numSteps; i++) {
+    const spd = (maxPlotSpeed / numSteps) * i;
+    let trq = motor.peakTorque;
+    if (spd > cornerSpeed) {
+      trq = motor.peakTorque * (cornerSpeed / Math.max(spd, 1));
+    }
+    voltLimitPoints.push([scaleX(spd), scaleY(trq)]);
+  }
+  const pathVoltLimit = `M ${voltLimitPoints.map(p => `${p[0]},${p[1]}`).join(' L ')}`;
+
   const rmsX = scaleX(req.ratedSpeed);
   const rmsY = scaleY(req.ratedTorque);
   const peakX = scaleX(req.peakSpeed);
   const peakY = scaleY(req.peakTorque);
 
+  const maxAvailTorqueAtPeakSpeed = req.peakSpeed <= cornerSpeed 
+    ? motor.peakTorque 
+    : motor.peakTorque * (cornerSpeed / Math.max(req.peakSpeed, 1));
+
   const isRmsPass = req.ratedTorque <= effectiveRatedTorque && req.ratedSpeed <= motor.ratedSpeed;
   const isPeakPass = req.peakTorque <= motor.peakTorque && req.peakSpeed <= motor.peakSpeed;
+  const isVoltagePass = req.peakTorque <= maxAvailTorqueAtPeakSpeed;
+  const voltageMarginPct = Math.round(((maxAvailTorqueAtPeakSpeed - req.peakTorque) / maxAvailTorqueAtPeakSpeed) * 100);
 
   return (
     <div className="bg-white border border-gray-300 rounded p-2 mb-2 flex items-center space-x-4 shadow-sm shrink-0">
@@ -96,17 +133,34 @@ const TorqueSpeedCurve = ({
             <Activity size={14} className="mr-1 text-blue-600"/>
             Torque-Speed Characteristic Curve (T-n Curve) - {motor.model}
           </span>
-          <div className="flex space-x-3 text-[10px]">
-            <span className="flex items-center"><span className="w-2.5 h-2.5 bg-green-200 border border-green-600 rounded-sm mr-1"></span> S1 Continuous</span>
-            <span className="flex items-center"><span className="w-2.5 h-2.5 bg-yellow-200 border border-yellow-500 rounded-sm mr-1"></span> S3 Intermittent</span>
-            <span className="flex items-center"><span className="w-2 h-2 rounded-full bg-blue-600 mr-1"></span> RMS Point</span>
-            <span className="flex items-center"><span className="w-2 h-2 rounded-full bg-red-600 mr-1"></span> Peak Point</span>
+          <div className="flex items-center space-x-3 text-[10px]">
+            <div className="flex items-center space-x-1 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-300">
+              <span className="text-slate-600 font-bold">DC Bus:</span>
+              <select 
+                value={busVoltage} 
+                onChange={(e) => setBusVoltage(Number(e.target.value))}
+                className="bg-white border border-slate-300 rounded text-[10px] font-mono px-1 py-0.2 focus:outline-none"
+              >
+                <option value={230}>230 Vdc (1-Ph 230V)</option>
+                <option value={400}>400 Vdc</option>
+                <option value={480}>480 Vdc</option>
+                <option value={540}>540 Vdc (3-Ph 400V)</option>
+                <option value={600}>600 Vdc</option>
+                <option value={680}>680 Vdc (3-Ph 480V)</option>
+              </select>
+            </div>
+            <span className="flex items-center"><span className="w-2.5 h-2.5 bg-green-200 border border-green-600 rounded-sm mr-1"></span> S1 Cont.</span>
+            <span className="flex items-center"><span className="w-2.5 h-2.5 bg-yellow-200 border border-yellow-500 rounded-sm mr-1"></span> S3 Peak</span>
+            <span className="flex items-center text-purple-700 font-medium">
+              <span className="w-3 border-t-2 border-dashed border-purple-600 mr-1 inline-block"></span> Volt Limit
+            </span>
           </div>
         </div>
 
         <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} className="bg-gray-50 border border-gray-200 rounded">
-          <path d={pathS3} fill="#fef3c7" stroke="#f59e0b" strokeWidth="1.5" opacity="0.8" />
+          <path d={pathS3} fill="#fef3c7" stroke="#f59e0b" strokeWidth="1.5" opacity="0.75" />
           <path d={pathS1} fill="#dcfce7" stroke="#16a34a" strokeWidth="2" opacity="0.8" />
+          <path d={pathVoltLimit} fill="none" stroke="#9333ea" strokeWidth="1.8" strokeDasharray="4 2" />
 
           <line x1={padL} y1={h - padB} x2={w - padR} y2={h - padB} stroke="#64748b" strokeWidth="1.5" />
           <line x1={padL} y1={padT} x2={padL} y2={h - padB} stroke="#64748b" strokeWidth="1.5" />
@@ -129,16 +183,19 @@ const TorqueSpeedCurve = ({
         </svg>
       </div>
 
-      <div className="w-48 bg-slate-50 border border-gray-200 rounded p-2.5 flex flex-col justify-between h-[200px] text-xs">
+      <div className="w-56 bg-slate-50 border border-gray-200 rounded p-2.5 flex flex-col justify-between h-[210px] text-xs shrink-0">
         <div>
-          <div className="font-bold text-gray-700 uppercase text-[10px] mb-2 border-b pb-1">Validation Summary</div>
+          <div className="font-bold text-gray-700 uppercase text-[10px] mb-2 border-b pb-1 flex justify-between">
+            <span>Validation Summary</span>
+            <span className="font-mono text-purple-700">{busVoltage}V DC</span>
+          </div>
           
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-gray-600">Continuous S1:</span>
               <span className={`font-bold flex items-center ${isRmsPass ? 'text-green-600' : 'text-red-600'}`}>
                 {isRmsPass ? <CheckCircle2 size={12} className="mr-1"/> : <XCircle size={12} className="mr-1"/>}
-                {isRmsPass ? 'OK' : 'OVERLOAD'}
+                {isRmsPass ? 'PASS' : 'OVERLOAD'}
               </span>
             </div>
 
@@ -146,20 +203,28 @@ const TorqueSpeedCurve = ({
               <span className="text-gray-600">Peak Torque S3:</span>
               <span className={`font-bold flex items-center ${isPeakPass ? 'text-green-600' : 'text-red-600'}`}>
                 {isPeakPass ? <CheckCircle2 size={12} className="mr-1"/> : <XCircle size={12} className="mr-1"/>}
-                {isPeakPass ? 'OK' : 'OVERLOAD'}
+                {isPeakPass ? 'PASS' : 'OVERLOAD'}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-gray-600">Volt Boundary:</span>
+              <span className={`font-bold flex items-center ${isVoltagePass ? 'text-purple-700' : 'text-red-600'}`}>
+                {isVoltagePass ? <CheckCircle2 size={12} className="mr-1"/> : <XCircle size={12} className="mr-1"/>}
+                {isVoltagePass ? `OK (+${voltageMarginPct}%)` : 'SATURATED'}
               </span>
             </div>
 
             {derating < 1.0 && (
-              <div className="text-[10px] text-amber-700 bg-amber-50 p-1.5 rounded border border-amber-200">
-                Thermal derating: <strong>{(derating * 100).toFixed(0)}%</strong> of catalog rating due to ambient temperature.
+              <div className="text-[9px] text-amber-700 bg-amber-50 p-1 rounded border border-amber-200">
+                IEC 60034 De-rating: <strong>{(derating * 100).toFixed(0)}%</strong> ({ambientTemp}°C, {altitude}m).
               </div>
             )}
           </div>
         </div>
 
-        <div className="text-[10px] text-gray-400 italic">
-          Points within the green zone guarantee unlimited continuous thermal operation.
+        <div className="text-[9px] text-gray-400 italic">
+          Corner speed: {Math.round(cornerSpeed)} RPM. Purple dashed line indicates voltage saturation envelope.
         </div>
       </div>
     </div>
@@ -394,7 +459,10 @@ export const MotorDriveForm = ({
   
   const dynamics = useMemo(() => calculateAxisDynamics(params), [params]);
   const appInertia = dynamics.reflectedLoadInertiaKgCm2;
-  const thermalDerating = calculateThermalDerating(parseFloat(String(params.ambientTemp || 40)));
+  const thermalDerating = calculateThermalDerating(
+    parseFloat(String(params.ambientTemp || 40)),
+    parseFloat(String(params.altitude || 1000))
+  );
 
   const req = useMemo(() => ({
     ratedTorque: sizingMetrics?.rmsTorque ?? 7.42,
@@ -419,6 +487,45 @@ export const MotorDriveForm = ({
       'ball'
     );
   }, [params.maxRadialForce, params.ratedSpeed, actualMotorRadialForceN, avgOperatingSpeedRpm]);
+
+  // 1. Holding Brake Safety (EN ISO 13849 / EN 81)
+  const holdingBrakeVerification = useMemo(() => {
+    const brakeTorque = selectedMotor?.brakeTorque || (selectedMotor?.ratedTorque ? selectedMotor.ratedTorque * 1.5 : 8.0);
+    const holdReq = Math.max(0.1, dynamics.gravityTorqueNm);
+    return calculateHoldingBrakeVerification(
+      holdReq,
+      brakeTorque,
+      params.peakSpeed || 3000,
+      dynamics.totalInertiaKgM2,
+      params.feedConstant || 10,
+      dynamics.gearboxRatio || 1,
+      1500,
+      40
+    );
+  }, [selectedMotor, dynamics, params.peakSpeed, params.feedConstant]);
+
+  // 2. Motor Life Cycle Cost & IE Efficiency (IEC 60034-30-2)
+  const lccAnalysis = useMemo(() => {
+    const pKw = parseFloat(String(selectedMotor?.ratedPower || params.ratedPower || 2.5));
+    const eff = parseFloat(String(selectedMotor?.efficiency || params.motorEfficiency || 92.5));
+    return calculateMotorLifeCycleCost(pKw, eff);
+  }, [selectedMotor, params.ratedPower, params.motorEfficiency]);
+
+  // 3. PWM Inverter Derating & Cable dV/dt Analysis (IEC 60034-18-41)
+  const [cableLengthM, setCableLengthM] = useState<number>(Number(params.cableLength) || 25);
+  const [cableCrossSectionMm2, setCableCrossSectionMm2] = useState<number>(Number(params.cableCrossSection) || 2.5);
+  const [selectedPwmKhz, setSelectedPwmKhz] = useState<number>(Number(params.pwmFrequency) || 8);
+
+  const pwmAndCableEffects = useMemo(() => {
+    const ratedDriveCurrent = parseFloat(String(params.driveRatedCurrent || params.driveMaxCurrent || 10));
+    return calculatePwmAndCableEffects(
+      ratedDriveCurrent,
+      selectedPwmKhz,
+      cableLengthM,
+      cableCrossSectionMm2,
+      Number(params.nominalBusVoltage || 540)
+    );
+  }, [params.driveRatedCurrent, params.driveMaxCurrent, selectedPwmKhz, cableLengthM, cableCrossSectionMm2, params.nominalBusVoltage]);
 
   const filteredMotors = useMemo(() => {
     return motorCatalog.filter(m => {
@@ -621,6 +728,95 @@ export const MotorDriveForm = ({
           </div>
         )}
 
+        {/* PWM Switching Frequency Derating & Long Cable dV/dt Analysis Card */}
+        <div className="mt-3 p-3 bg-white border border-gray-300 rounded shadow-sm text-xs space-y-3">
+          <div className="flex items-center justify-between border-b pb-1.5">
+            <div className="font-bold text-slate-800 flex items-center space-x-1.5">
+              <Cable size={14} className="text-blue-600" />
+              <span>PWM Switching Frequency Derating & Cable Transmission (IEC 60034-18-41)</span>
+            </div>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+              pwmAndCableEffects.isVoltageDropAcceptable && pwmAndCableEffects.isPeakVoltageSafe
+                ? 'bg-green-100 text-green-800 border border-green-200'
+                : 'bg-amber-100 text-amber-800 border border-amber-200'
+            }`}>
+              {pwmAndCableEffects.isVoltageDropAcceptable && pwmAndCableEffects.isPeakVoltageSafe ? 'LINE & MOTOR SAFE' : 'FILTER RECOMMENDED'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-3 bg-slate-50 p-2.5 rounded border border-slate-200">
+            <div>
+              <label className="text-[10px] text-gray-500 font-bold block">PWM Frequency</label>
+              <select
+                value={selectedPwmKhz}
+                onChange={(e) => setSelectedPwmKhz(Number(e.target.value))}
+                className="w-full bg-white border border-slate-300 rounded px-1.5 py-0.5 text-xs font-mono"
+              >
+                <option value={4}>4 kHz (100% current)</option>
+                <option value={8}>8 kHz (85% current)</option>
+                <option value={12}>12 kHz (72% current)</option>
+                <option value={16}>16 kHz (60% current)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] text-gray-500 font-bold block">Cable Length (m)</label>
+              <input
+                type="number"
+                value={cableLengthM}
+                onChange={(e) => setCableLengthM(Math.max(1, Number(e.target.value)))}
+                className="w-full bg-white border border-slate-300 rounded px-1.5 py-0.5 text-xs font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="text-[10px] text-gray-500 font-bold block">Wire Section (mm²)</label>
+              <select
+                value={cableCrossSectionMm2}
+                onChange={(e) => setCableCrossSectionMm2(Number(e.target.value))}
+                className="w-full bg-white border border-slate-300 rounded px-1.5 py-0.5 text-xs font-mono"
+              >
+                <option value={1.5}>1.5 mm²</option>
+                <option value={2.5}>2.5 mm²</option>
+                <option value={4.0}>4.0 mm²</option>
+                <option value={6.0}>6.0 mm²</option>
+                <option value={10.0}>10.0 mm²</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-[10px] text-gray-500 font-bold block">Derated Continuous Current</label>
+              <span className="font-mono font-bold text-slate-800 text-sm block">
+                {pwmAndCableEffects.effectiveContinuousCurrentA} Arms
+              </span>
+              <span className="text-[9px] text-gray-400">PWM Factor: {(pwmAndCableEffects.pwmDeratingFactor * 100).toFixed(0)}%</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 text-[11px]">
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Line Voltage Drop</span>
+              <span className="font-mono font-bold text-slate-800">{pwmAndCableEffects.voltageDropV} V ({pwmAndCableEffects.voltageDropPercent}%)</span>
+              <span className="text-[9px] text-slate-400 block">R_cable: {pwmAndCableEffects.cableResistanceOhm} Ω</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Motor Terminal Peak (Reflection)</span>
+              <span className={`font-mono font-bold ${pwmAndCableEffects.isPeakVoltageSafe ? 'text-slate-800' : 'text-amber-700'}`}>
+                {pwmAndCableEffects.reflectionPeakVoltageV} V_peak
+              </span>
+              <span className="text-[9px] text-slate-400 block">Class F/H Insulation Limit: 1100V</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Output Filter Recommendation</span>
+              <span className="text-[10px] font-semibold text-slate-700 leading-tight block">
+                {pwmAndCableEffects.filterRecommendation}
+              </span>
+            </div>
+          </div>
+        </div>
+
         {/* Modals */}
         <ComponentDatasheetModal
           isOpen={datasheetModal.isOpen}
@@ -749,7 +945,14 @@ export const MotorDriveForm = ({
 
       {/* Interactive T-n Characteristic Curve */}
       {showTnCurve && selectedMotor && (
-        <TorqueSpeedCurve motor={selectedMotor} req={req} derating={thermalDerating} />
+        <TorqueSpeedCurve 
+          motor={selectedMotor} 
+          req={req} 
+          derating={thermalDerating}
+          ambientTemp={parseFloat(String(params.ambientTemp || 40))}
+          altitude={parseFloat(String(params.altitude || 1000))}
+          initialBusVoltage={Number(params.nominalBusVoltage || params.busVoltage) || 540}
+        />
       )}
 
       {/* Motor Selection Table */}
@@ -841,6 +1044,108 @@ export const MotorDriveForm = ({
           >
             <FileText size={11} className="mr-1"/> Full Technical Datasheet
           </button>
+        </div>
+      )}
+
+      {/* Holding Brake & Cat. 0 Emergency Stop Verification (EN ISO 13849 / EN 81) */}
+      {selectedMotor && (
+        <div className="mt-2 p-2.5 bg-white border border-gray-300 rounded-sm shrink-0 shadow-sm text-xs">
+          <div className="flex items-center justify-between border-b pb-1.5 mb-2">
+            <div className="flex items-center space-x-2">
+              <div className="p-1 bg-amber-50 border border-amber-200 rounded text-amber-700">
+                <Lock size={14} />
+              </div>
+              <div>
+                <span className="font-bold text-[11px] text-gray-800">Electromagnetic Holding Brake & Emergency Stop (EN ISO 13849-1 / EN 81)</span>
+                <span className="text-[10px] text-gray-500 ml-2">Vertical / Inclined Gravity Axis Protection</span>
+              </div>
+            </div>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+              holdingBrakeVerification.isBrakeSafe && holdingBrakeVerification.isThermalSafe
+                ? 'bg-green-100 text-green-800 border border-green-200'
+                : 'bg-red-100 text-red-800 border border-red-200'
+            }`}>
+              {holdingBrakeVerification.isBrakeSafe ? `CERTIFIED S = ${holdingBrakeVerification.safetyFactor} (≥ 2.0)` : `INSUFFICIENT S = ${holdingBrakeVerification.safetyFactor}`}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-3 text-[11px]">
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Holding Torque Required</span>
+              <span className="font-mono font-bold text-slate-800">{holdingBrakeVerification.holdingTorqueRequiredNm} Nm</span>
+              <span className="text-[9px] text-gray-400 block">Brake Rating: {holdingBrakeVerification.brakeTorqueNominalNm} Nm</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Emergency Stopping Distance</span>
+              <span className="font-mono font-bold text-slate-800">{holdingBrakeVerification.totalEmergencyStoppingDistanceMm} mm</span>
+              <span className="text-[9px] text-gray-400 block">Coasting: {holdingBrakeVerification.freeCoastingDistanceMm}mm | Braking: {holdingBrakeVerification.brakingDistanceMm}mm</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Arrest Time (delay + decel)</span>
+              <span className="font-mono font-bold text-slate-800">{holdingBrakeVerification.stoppingTimeSec} s</span>
+              <span className="text-[9px] text-gray-400 block">Brake engage delay: 40 ms</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Energy Absorbed / Single Stop</span>
+              <span className={`font-mono font-bold ${holdingBrakeVerification.isThermalSafe ? 'text-slate-800' : 'text-red-600'}`}>
+                {holdingBrakeVerification.energyDissipatedJoules} J
+              </span>
+              <span className="text-[9px] text-gray-400 block">Thermal Limit: {holdingBrakeVerification.maxPermissibleBrakeEnergyJoules} J</span>
+            </div>
+          </div>
+
+          <div className="mt-1.5 text-[10px] text-gray-500 italic">
+            {holdingBrakeVerification.statusRecommendation}
+          </div>
+        </div>
+      )}
+
+      {/* Motor Energy Efficiency Class & 10-Year Life Cycle Cost (IEC 60034-30-2) */}
+      {selectedMotor && (
+        <div className="mt-2 p-2.5 bg-white border border-gray-300 rounded-sm shrink-0 shadow-sm text-xs">
+          <div className="flex items-center justify-between border-b pb-1.5 mb-2">
+            <div className="flex items-center space-x-2">
+              <div className="p-1 bg-emerald-50 border border-emerald-200 rounded text-emerald-700">
+                <Leaf size={14} />
+              </div>
+              <div>
+                <span className="font-bold text-[11px] text-gray-800">Energy Efficiency & 10-Year Total Cost of Ownership (LCC / IEC 60034-30-2)</span>
+                <span className="text-[10px] text-gray-500 ml-2">4,000 h/year industrial duty cycle</span>
+              </div>
+            </div>
+            <span className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+              CLASSIFICATION: {lccAnalysis.efficiencyClass} SUPER PREMIUM
+            </span>
+          </div>
+
+          <div className="grid grid-cols-4 gap-3 text-[11px]">
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Annual Consumption</span>
+              <span className="font-mono font-bold text-slate-800">{lccAnalysis.annualEnergyKwh.toLocaleString()} kWh/yr</span>
+              <span className="text-[9px] text-emerald-700 block">Efficiency: {(selectedMotor?.efficiency || params.motorEfficiency || 92.5)}%</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">Annual Electricity Cost</span>
+              <span className="font-mono font-bold text-slate-800">€ {lccAnalysis.annualElectricityCostEuro.toLocaleString()} /yr</span>
+              <span className="text-[9px] text-gray-400 block">@ € 0.22 / kWh</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">10-Year Total LCC Cost</span>
+              <span className="font-mono font-bold text-blue-900">€ {lccAnalysis.totalLccEuro.toLocaleString()}</span>
+              <span className="text-[9px] text-amber-700 font-semibold block">{lccAnalysis.energyCostSharePercent}% is energy expense!</span>
+            </div>
+
+            <div className="bg-slate-50 p-2 rounded border border-slate-200">
+              <span className="text-gray-500 text-[10px] block">CO₂ Carbon Footprint</span>
+              <span className="font-mono font-bold text-emerald-800">{lccAnalysis.annualCo2Kg.toLocaleString()} kg CO₂/yr</span>
+              <span className="text-[9px] text-slate-400 block">{lccAnalysis.estimated10YearCo2Tons} tons CO₂ over 10 years</span>
+            </div>
+          </div>
         </div>
       )}
 

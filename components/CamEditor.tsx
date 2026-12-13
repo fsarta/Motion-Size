@@ -1,9 +1,10 @@
 
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Plus, Trash2, ZoomIn, ZoomOut, Maximize, Activity, Save, RefreshCw, Layers, Layout, AlertCircle } from 'lucide-react';
+import { Plus, Trash2, ZoomIn, ZoomOut, Maximize, Activity, Save, RefreshCw, Layers, Layout, AlertCircle, Download, FileCode } from 'lucide-react';
 import { CamTable, CamSector, CamMotionLaw } from '../types';
 import { ConfirmationModal } from './modals/ConfirmationModal';
 import { MotionLaws } from '../utils/motionLaws';
+import { exportCamTableToDXF, downloadFile } from '../utils/exportUtils';
 
 // --- Math Engines for Motion Laws ---
 
@@ -152,6 +153,28 @@ export const CamEditor = ({
     const removeSector = (id: string) => {
         if (camTable.sectors.length <= 1) return;
         onChange({ ...camTable, sectors: camTable.sectors.filter(s => s.id !== id) });
+    };
+
+    const handleExportDxf = (isRotary: boolean) => {
+        const dxf = exportCamTableToDXF(
+            plotData.map(p => ({ x: p.x, y: p.y })),
+            camTable.name,
+            { isRotaryDiscCam: isRotary, baseRadiusMm: 60 }
+        );
+        downloadFile(dxf, `${camTable.name}_${isRotary ? 'RotaryDisc' : 'Linear'}.dxf`, 'application/dxf');
+    };
+
+    const handleExportCsv = () => {
+        const headers = ['Master_Pos_deg', 'Slave_Pos', 'Velocity', 'Acceleration', 'Jerk'];
+        const rows = [headers, ...plotData.map(p => [
+            p.x.toFixed(4),
+            p.y.toFixed(4),
+            p.v.toFixed(4),
+            p.a.toFixed(4),
+            p.j.toFixed(4)
+        ])];
+        const csv = rows.map(r => r.join(',')).join('\n');
+        downloadFile(csv, `${camTable.name}_cam_profile.csv`, 'text/csv');
     };
 
     const handleRequestSave = () => {
@@ -312,6 +335,25 @@ export const CamEditor = ({
                             className={`p-1 rounded ${isStacked ? 'bg-white shadow text-blue-600' : 'text-gray-500 hover:text-gray-700'}`}
                          >
                              <Layers size={14}/>
+                         </button>
+                     </div>
+
+                     <div className="flex items-center space-x-1.5 mr-2">
+                         <button 
+                            onClick={() => handleExportDxf(camTable.masterRange === 360)}
+                            className="flex items-center space-x-1 px-2 py-1 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 text-xs rounded shadow-sm"
+                            title="Export 2D Vector DXF for SolidWorks, Inventor, CNC"
+                         >
+                             <FileCode size={13} className="text-blue-600"/>
+                             <span>Export DXF</span>
+                         </button>
+                         <button 
+                            onClick={handleExportCsv}
+                            className="flex items-center space-x-1 px-2 py-1 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 text-xs rounded shadow-sm"
+                            title="Export High-Resolution Profile CSV"
+                         >
+                             <Download size={13} className="text-emerald-600"/>
+                             <span>Export CSV</span>
                          </button>
                      </div>
 

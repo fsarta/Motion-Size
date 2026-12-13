@@ -2,15 +2,16 @@ import React, { useMemo, useState } from 'react';
 import { UnitInput, InputGroup, Select, SectionHeader } from '../Common';
 import { getFullGearboxCatalog } from '../../catalogData';
 import { GearboxSpec } from '../../types';
-import { Sparkles, Edit3, Settings, FileText, SlidersHorizontal, CheckCircle2, AlertTriangle, Cog, ShieldCheck, Ruler } from 'lucide-react';
+import { Sparkles, Edit3, Settings, FileText, SlidersHorizontal, CheckCircle2, AlertTriangle, Cog, ShieldCheck, Ruler, Activity, Check, X, Info } from 'lucide-react';
 import { ComponentDatasheetModal } from '../modals/ComponentDatasheetModal';
 import { CatalogExplorerModal } from '../modals/CatalogExplorerModal';
-import { calculateEquivalentBearingLife } from '../../utils/physics';
+import { calculateEquivalentBearingLife, calculateAxisDynamics, calculateOptimalGearboxRatio, calculateTwoMassResonance } from '../../utils/physics';
 
 export const GearboxForm = ({ params, onUpdate }: { params: any, onUpdate: (p: any) => void }) => {
   const [isCustomMode, setIsCustomMode] = useState<boolean>(params.gearboxVendor === 'Custom');
   const [datasheetOpen, setDatasheetOpen] = useState(false);
   const [explorerOpen, setIsExplorerOpen] = useState(false);
+  const [showAutoSizeModal, setShowAutoSizeModal] = useState(false);
 
   const catalog = useMemo(() => getFullGearboxCatalog(), []);
   const uniqueVendors = useMemo(() => ['Custom', ...Array.from(new Set(catalog.map(g => g.vendor)))], [catalog]);
@@ -19,6 +20,34 @@ export const GearboxForm = ({ params, onUpdate }: { params: any, onUpdate: (p: a
   const selectedGearbox = useMemo(() => {
     return catalog.find(g => g.model === params.gearboxModel && g.vendor === params.gearboxVendor);
   }, [catalog, params.gearboxModel, params.gearboxVendor]);
+
+  // Dynamic calculations for ratio auto-sizing & torsional resonance
+  const dynamics = useMemo(() => calculateAxisDynamics(params), [params]);
+  const jLoad = dynamics.loadSideInertiaKgCm2;
+  const jMotor = dynamics.motorInertiaKgCm2 > 0 ? dynamics.motorInertiaKgCm2 : (parseFloat(String(params.motorInertia || 1.5)));
+
+  const optimalSizing = useMemo(() => {
+    const ratedMotorSpeed = parseFloat(String(params.motorRatedSpeed || params.ratedSpeed || 3000));
+    return calculateOptimalGearboxRatio(jLoad, jMotor, 600, ratedMotorSpeed);
+  }, [jLoad, jMotor, params.motorRatedSpeed, params.ratedSpeed]);
+
+  const torsionalRigidity = selectedGearbox?.torsionalRigidity || params.gearboxTorsionalRigidity || 6.5;
+  const twoMassResonance = useMemo(() => {
+    const jReflectedLoad = dynamics.reflectedLoadInertiaKgCm2;
+    return calculateTwoMassResonance(jMotor, jReflectedLoad, torsionalRigidity);
+  }, [jMotor, dynamics.reflectedLoadInertiaKgCm2, torsionalRigidity]);
+
+  const handleApplyOptimalRatio = (ratio: number) => {
+    const match = catalog.find(g => (g.vendor === params.gearboxVendor || g.vendor === 'Wittenstein') && g.ratio === ratio);
+    if (match && !isCustomMode) {
+      handleApplyGearbox(match);
+    } else {
+      onUpdate({
+        gearboxRatio: ratio
+      });
+    }
+    setShowAutoSizeModal(false);
+  };
 
   const handleApplyGearbox = (specs: GearboxSpec) => {
     setIsCustomMode(false);
@@ -116,6 +145,15 @@ export const GearboxForm = ({ params, onUpdate }: { params: any, onUpdate: (p: a
             )}
 
             <button
+              onClick={() => setShowAutoSizeModal(true)}
+              className="flex items-center px-2.5 py-1 rounded text-xs font-bold bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 shadow-sm"
+              title="Auto-Size Gearbox Ratio for Optimal Dynamic Matching"
+            >
+              <Sparkles size={13} className="mr-1.5 text-amber-600" />
+              Auto-Size Ratio
+            </button>
+
+            <button
               onClick={() => setIsExplorerOpen(true)}
               className="flex items-center px-2.5 py-1 rounded text-xs font-bold bg-blue-50 border border-blue-300 text-blue-800 hover:bg-blue-100 shadow-sm"
               title="Explore all precision gearboxes with filters"
@@ -138,6 +176,67 @@ export const GearboxForm = ({ params, onUpdate }: { params: any, onUpdate: (p: a
           </div>
         }
       />
+
+      {/* Auto-Size Optimal Ratio Panel */}
+      {showAutoSizeModal && (
+        <div className="p-3 bg-amber-50/90 border border-amber-300 rounded-sm shadow-sm space-y-3">
+          <div className="flex items-center justify-between border-b border-amber-200 pb-1.5">
+            <div className="flex items-center space-x-2 text-xs font-bold text-amber-900">
+              <Sparkles size={15} className="text-amber-600" />
+              <span>Optimal Transmission Ratio Sizing (Dynamic Matching)</span>
+            </div>
+            <button 
+              onClick={() => setShowAutoSizeModal(false)}
+              className="text-gray-400 hover:text-gray-700 p-0.5"
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 text-xs bg-white p-2.5 rounded border border-amber-200">
+            <div>
+              <span className="text-[10px] text-gray-500 font-bold block">Load Side Inertia (JL)</span>
+              <span className="font-mono font-bold text-slate-800">{jLoad.toFixed(2)} kg·cm²</span>
+            </div>
+            <div>
+              <span className="text-[10px] text-gray-500 font-bold block">Motor Rotor Inertia (JM)</span>
+              <span className="font-mono font-bold text-slate-800">{jMotor.toFixed(2)} kg·cm²</span>
+            </div>
+            <div>
+              <span className="text-[10px] text-gray-500 font-bold block">Theoretical Dynamic Match (1:1)</span>
+              <span className="font-mono font-bold text-amber-700 text-sm">i_opt = {optimalSizing.exactDynamicRatio} : 1</span>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-bold text-amber-900 mb-1.5">Recommended Standard Catalog Transmission Ratios:</div>
+            <div className="grid grid-cols-4 gap-2">
+              {optimalSizing.recommendedCatalogRatios.slice(0, 4).map((rec) => (
+                <div key={rec.ratio} className="bg-white border border-amber-200 rounded p-2 flex flex-col justify-between hover:border-amber-400 transition-colors">
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-sm text-slate-800 font-mono">i = {rec.ratio}:1</span>
+                    <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-100 text-amber-800">
+                      Score {rec.score}%
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-gray-600 mt-1">
+                    Reflected ratio: <strong>{rec.inertiaRatio}:1</strong>
+                  </div>
+                  <div className="text-[9px] text-slate-500 italic mt-0.5 mb-2 truncate" title={rec.label}>
+                    {rec.label}
+                  </div>
+                  <button
+                    onClick={() => handleApplyOptimalRatio(rec.ratio)}
+                    className="w-full py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-bold flex items-center justify-center space-x-1"
+                  >
+                    <Check size={11} /> <span>Apply i = {rec.ratio}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Inertia Reflection Notice */}
       <div className="p-3 bg-blue-50 border border-blue-200 rounded text-xs text-blue-900 flex items-center justify-between">
@@ -172,12 +271,25 @@ export const GearboxForm = ({ params, onUpdate }: { params: any, onUpdate: (p: a
           )}
 
           <InputGroup label="Gear Ratio (i)">
-            <UnitInput 
-              value={params.gearboxRatio || 1} 
-              onChange={(val) => onUpdate({ gearboxRatio: parseFloat(val) || 1 })} 
-              type="ratio" 
-              readOnly={!isCustomMode} 
-            />
+            <div className="flex items-center space-x-1.5 w-full">
+              <div className="flex-1">
+                <UnitInput 
+                  value={params.gearboxRatio || 1} 
+                  onChange={(val) => onUpdate({ gearboxRatio: parseFloat(val) || 1 })} 
+                  type="ratio" 
+                  readOnly={!isCustomMode} 
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAutoSizeModal(true)}
+                className="px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-[10px] font-bold shadow-sm flex items-center shrink-0 transition-colors"
+                title="Auto-Size Gearbox Ratio for Dynamic Matching"
+              >
+                <Sparkles size={11} className="mr-1" />
+                Auto-Size
+              </button>
+            </div>
           </InputGroup>
 
           <InputGroup label="Efficiency (%)">
@@ -287,6 +399,23 @@ export const GearboxForm = ({ params, onUpdate }: { params: any, onUpdate: (p: a
                 'bg-red-100 text-red-800 border border-red-200'
               }`}>
                 {gearboxBearingLife.status.toUpperCase()}
+              </span>
+            </div>
+
+            {/* First-Mode Torsional Resonance Check */}
+            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-gray-200 text-slate-600">
+              <div className="flex items-center space-x-1.5">
+                <Activity size={14} className="text-purple-600" />
+                <span>2-Mass Torsional Resonance (f_res):</span>
+                <strong className="text-purple-900 font-mono">{twoMassResonance.fRes} Hz</strong>
+                <span className="text-gray-400">| Anti-Res (f_anti): {twoMassResonance.fAnti} Hz | Rec. Bandwidth: ≤{twoMassResonance.recommendedBandwidthHz} Hz</span>
+              </div>
+              <span className={`px-2 py-0.2 rounded font-bold text-[9px] ${
+                twoMassResonance.status === 'stiff' ? 'bg-green-100 text-green-800 border border-green-200' :
+                twoMassResonance.status === 'moderate' ? 'bg-amber-100 text-amber-800 border border-amber-200' :
+                'bg-red-100 text-red-800 border border-red-200'
+              }`}>
+                {twoMassResonance.status.toUpperCase()} COUPLING
               </span>
             </div>
           </div>

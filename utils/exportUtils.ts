@@ -1,4 +1,4 @@
-import { TreeNode } from '../types';
+import { TreeNode, TimePoint } from '../types';
 import { calculateAxisDynamics } from './physics';
 
 export function exportProjectToCSV(data: TreeNode[]): string {
@@ -59,8 +59,87 @@ export function exportProjectToCSV(data: TreeNode[]): string {
   return rows.map(r => r.join(',')).join('\n');
 }
 
-export function downloadCSV(csvContent: string, filename: string) {
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+/**
+ * Exports complete high-resolution time-domain motion series to CSV.
+ */
+export function exportMotionProfileToCSV(timeSeries: TimePoint[], axisName: string = 'Axis_1'): string {
+  const headers = [
+    'Time (s)',
+    'Position',
+    'Velocity',
+    'Acceleration',
+    'Jerk',
+    'Motor Torque (Nm)',
+    'Master Position'
+  ];
+
+  const rows: string[][] = [headers];
+
+  timeSeries.forEach(pt => {
+    rows.push([
+      pt.t.toFixed(4),
+      pt.pos.toFixed(4),
+      pt.vel.toFixed(4),
+      pt.acc.toFixed(4),
+      pt.jerk.toFixed(4),
+      pt.torque.toFixed(4),
+      pt.masterPos !== undefined ? pt.masterPos.toFixed(4) : ''
+    ]);
+  });
+
+  return rows.map(r => r.join(',')).join('\n');
+}
+
+/**
+ * Generates an industry-standard ASCII DXF vector file for CAD/CAM toolpaths
+ * compatible with SolidWorks, AutoCAD, Siemens NX, and CNC wire EDM / milling.
+ */
+export function exportCamTableToDXF(
+  points: Array<{ x: number; y: number }>,
+  camName: string = 'Cam_Profile',
+  options: { isRotaryDiscCam?: boolean; baseRadiusMm?: number } = {}
+): string {
+  const { isRotaryDiscCam = false, baseRadiusMm = 50.0 } = options;
+  const safeName = camName.replace(/[^a-zA-Z0-9_]/g, '_');
+
+  const vertices: Array<{ x: number; y: number }> = [];
+
+  if (isRotaryDiscCam) {
+    // Convert (masterAngle deg, stroke y) to Polar Disc Cam contour (X, Y)
+    points.forEach(pt => {
+      const thetaRad = (pt.x * Math.PI) / 180;
+      const r = baseRadiusMm + pt.y;
+      const cartX = parseFloat((r * Math.cos(thetaRad)).toFixed(4));
+      const cartY = parseFloat((r * Math.sin(thetaRad)).toFixed(4));
+      vertices.push({ x: cartX, y: cartY });
+    });
+  } else {
+    // Linear displacement cam profile
+    points.forEach(pt => {
+      vertices.push({ x: parseFloat(pt.x.toFixed(4)), y: parseFloat(pt.y.toFixed(4)) });
+    });
+  }
+
+  // Build standard AutoCAD R12 DXF string
+  let dxf = '';
+  dxf += '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n';
+  dxf += '0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n' + safeName + '\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n';
+  dxf += '0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n';
+  dxf += '0\nSECTION\n2\nENTITIES\n';
+
+  // 2D POLYLINE entity
+  dxf += '0\nPOLYLINE\n8\n' + safeName + '\n66\n1\n70\n' + (isRotaryDiscCam ? '1\n' : '0\n');
+  vertices.forEach(v => {
+    dxf += '0\nVERTEX\n8\n' + safeName + '\n10\n' + v.x + '\n20\n' + v.y + '\n30\n0.0\n';
+  });
+  dxf += '0\nSEQEND\n8\n' + safeName + '\n';
+
+  dxf += '0\nENDSEC\n0\nEOF\n';
+  return dxf;
+}
+
+export function downloadFile(content: string, filename: string, mimeType: string = 'text/plain') {
+  const blob = new Blob([content], { type: mimeType });
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
   link.setAttribute('href', url);
@@ -69,4 +148,9 @@ export function downloadCSV(csvContent: string, filename: string) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadCSV(csvContent: string, filename: string) {
+  downloadFile(csvContent, filename, 'text/csv;charset=utf-8;');
 }

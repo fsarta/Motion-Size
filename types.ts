@@ -111,9 +111,9 @@ export interface TreeNode {
   parameters?: AxisParameters & GroupParameters & Record<string, any>;
 }
 
-export type CamMotionLaw = 'Straight Line' | 'Poly5' | 'Sine' | 'Modified Sine' | 'Modified Trapezoid';
+export type CamMotionLaw = 'Straight Line' | 'Poly5' | 'Sine' | 'Modified Sine' | 'Modified Trapezoid' | 'Cycloidal' | 'Poly7';
 
-export type SegmentType = 'Accel/Decel' | 'Trapezoid' | 'Triangle' | 'S-Curve' | 'Dwell/Traverse' | 'Sine';
+export type SegmentType = 'Accel/Decel' | 'Trapezoid' | 'Triangle' | 'S-Curve' | '7-Segment S-Curve' | 'Poly7' | 'Dwell/Traverse' | 'Sine';
 export type CalcTarget = 'duration' | 'distance' | 'velocity';
 export type ProfileType = 'Time Based' | 'Master/Follower' | 'Camming';
 

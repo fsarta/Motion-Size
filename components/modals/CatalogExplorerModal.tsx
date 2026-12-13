@@ -1,7 +1,7 @@
-import React, { useState, useMemo } from 'react';
-import { X, Search, Filter, Cpu, Zap, Cog, Check, SlidersHorizontal, ArrowUpDown, CheckCircle2, ChevronRight, Eye } from 'lucide-react';
+import React, { useState, useMemo, useRef } from 'react';
+import { X, Search, Filter, Cpu, Zap, Cog, Check, SlidersHorizontal, ArrowUpDown, CheckCircle2, ChevronRight, Eye, Download, Upload } from 'lucide-react';
 import { MotorSpec, DriveSpec, GearboxSpec } from '../../types';
-import { getFullMotorCatalog, getFullDriveCatalog, getFullGearboxCatalog } from '../../catalogData';
+import { getFullMotorCatalog, getFullDriveCatalog, getFullGearboxCatalog, exportCustomCatalog, importCustomCatalog } from '../../catalogData';
 
 interface CatalogExplorerModalProps {
   isOpen: boolean;
@@ -72,6 +72,42 @@ export const CatalogExplorerModal: React.FC<CatalogExplorerModalProps> = ({
     return true;
   });
 
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+
+  const handleExportJson = () => {
+    const jsonStr = exportCustomCatalog();
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `MotionSize_OEM_Catalog_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      if (content) {
+        const res = importCustomCatalog(content);
+        if (res.success) {
+          setImportStatus(`Successfully imported: ${res.motorsCount} motors, ${res.drivesCount} drives, ${res.gearboxesCount} gearboxes!`);
+          setTimeout(() => setImportStatus(null), 5000);
+        } else {
+          setImportStatus(`Import error: ${res.error}`);
+          setTimeout(() => setImportStatus(null), 5000);
+        }
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   const toggleCompare = (item: any) => {
     if (compareList.some(c => c.model === item.model)) {
       setCompareList(compareList.filter(c => c.model !== item.model));
@@ -101,10 +137,42 @@ export const CatalogExplorerModal: React.FC<CatalogExplorerModalProps> = ({
               </div>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 hover:bg-slate-700 rounded text-slate-300 hover:text-white transition-colors">
-            <X size={18} />
-          </button>
+          
+          <div className="flex items-center space-x-2">
+            <button
+              onClick={handleExportJson}
+              className="flex items-center space-x-1 px-2.5 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-xs font-semibold shadow-sm transition-colors border border-slate-600"
+              title="Export Custom OEM Catalog to JSON file"
+            >
+              <Download size={13} />
+              <span>Export OEM JSON</span>
+            </button>
+
+            <label
+              className="flex items-center space-x-1 px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded text-xs font-semibold shadow-sm transition-colors cursor-pointer border border-blue-500"
+              title="Import Custom OEM Catalog from JSON file"
+            >
+              <Upload size={13} />
+              <span>Import OEM JSON</span>
+              <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
+            </label>
+
+            <button onClick={onClose} className="p-1.5 hover:bg-slate-700 rounded text-slate-300 hover:text-white transition-colors ml-2">
+              <X size={18} />
+            </button>
+          </div>
         </div>
+
+        {/* Import Notification Banner */}
+        {importStatus && (
+          <div className="bg-blue-50 border-b border-blue-200 px-5 py-2 text-xs text-blue-900 flex items-center justify-between">
+            <div className="flex items-center space-x-2 font-semibold">
+              <CheckCircle2 size={16} className="text-blue-600" />
+              <span>{importStatus}</span>
+            </div>
+            <button onClick={() => setImportStatus(null)} className="text-blue-700 hover:text-blue-900 text-xs font-bold">Dismiss</button>
+          </div>
+        )}
 
         {/* Tab Selector & Search Filters Bar */}
         <div className="bg-slate-100 border-b border-gray-300 px-5 py-2.5 flex flex-wrap items-center justify-between gap-4">

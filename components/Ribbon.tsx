@@ -4,7 +4,9 @@ import {
   Activity, Play, StopCircle, Calculator, 
   HelpCircle, Box, Zap, PlusSquare, Table,
   Undo2, Redo2, Wand2, Boxes, Check, Globe,
-  SlidersHorizontal
+  SlidersHorizontal, BatteryCharging, Waves, Code,
+  FileSpreadsheet, Thermometer, Sparkles, GitBranch,
+  ShieldAlert, Scissors, Lock, Cpu, Cog
 } from 'lucide-react';
 import { useProjectStore } from '../store/useProjectStore';
 
@@ -52,6 +54,18 @@ interface RibbonProps {
   onOpenCatalog?: () => void;
   onOpenDoc?: () => void;
   onOpenAbout?: () => void;
+  onOpenSharedDcBus?: () => void;
+  onOpenResonance?: () => void;
+  onOpenPlcExport?: () => void;
+  onOpenScopeTrace?: () => void;
+  onOpenThermalSim?: () => void;
+  onOpenGearboxOptimizer?: () => void;
+  onOpenSingleLine?: () => void;
+  onOpenMechanicalFatigue?: () => void;
+  onOpenDirectDrive?: () => void;
+  onOpenMultiAxisSync?: () => void;
+  onOpenFunctionalSafety?: () => void;
+  onOpenOptimusCam?: () => void;
   currentLang?: string;
   onLangChange?: (lang: string) => void;
 }
@@ -70,6 +84,18 @@ export const Ribbon: React.FC<RibbonProps> = ({
   onOpenCatalog,
   onOpenDoc,
   onOpenAbout,
+  onOpenSharedDcBus,
+  onOpenResonance,
+  onOpenPlcExport,
+  onOpenScopeTrace,
+  onOpenThermalSim,
+  onOpenGearboxOptimizer,
+  onOpenSingleLine,
+  onOpenMechanicalFatigue,
+  onOpenDirectDrive,
+  onOpenMultiAxisSync,
+  onOpenFunctionalSafety,
+  onOpenOptimusCam,
   currentLang = 'en',
   onLangChange
 }) => {
@@ -207,6 +233,20 @@ export const Ribbon: React.FC<RibbonProps> = ({
             <MenuItem label="EasySize Wizard..." onClick={() => handleAction(() => setIsWizardOpen(true))} />
             <MenuItem label="Max-Stop Braking Analysis..." onClick={() => handleAction(onOpenMaxStop)} />
             <MenuDivider />
+            <MenuItem label="Shared DC Bus Balance & Capacitors..." onClick={() => handleAction(onOpenSharedDcBus)} />
+            <MenuItem label="2-Mass Mechanical Resonance & Notch..." onClick={() => handleAction(onOpenResonance)} />
+            <MenuItem label="Direct PLC Motion Code Exporter..." onClick={() => handleAction(onOpenPlcExport)} />
+            <MenuItem label="Oscilloscope Trace (CSV) Ingestion..." onClick={() => handleAction(onOpenScopeTrace)} />
+            <MenuItem label="Dynamic 2-Body Thermal Simulation..." onClick={() => handleAction(onOpenThermalSim)} />
+            <MenuItem label="Intelligent Gearbox Optimizer (i_opt)..." onClick={() => handleAction(onOpenGearboxOptimizer)} />
+            <MenuItem label="Single-Line Diagram & Cable Sizing..." onClick={() => handleAction(onOpenSingleLine)} />
+            <MenuDivider />
+            <MenuItem label="OPTIMUS-CAM® Professional Cam & Linkage Suite..." onClick={() => handleAction(onOpenOptimusCam)} />
+            <MenuItem label="Mechanical Fatigue (ISO 3408 / 6336)..." onClick={() => handleAction(onOpenMechanicalFatigue)} />
+            <MenuItem label="Direct-Drive (Linear & Torque Motors)..." onClick={() => handleAction(onOpenDirectDrive)} />
+            <MenuItem label="Multi-Axis Electronic Cam Synchronism..." onClick={() => handleAction(onOpenMultiAxisSync)} />
+            <MenuItem label="Functional Safety & Safe Motion (ISO 13849)..." onClick={() => handleAction(onOpenFunctionalSafety)} />
+            <MenuDivider />
             <MenuItem label="Project Notes & Documentation..." onClick={() => handleAction(onOpenProjectNotes)} />
             <MenuItem label="Bill of Materials (BOM)..." onClick={() => handleAction(onOpenBOM)} />
           </Dropdown>
@@ -257,6 +297,24 @@ export const Ribbon: React.FC<RibbonProps> = ({
         <RibbonButton icon={<Box size={20} className="text-indigo-600" />} label="Project Notes" onClick={onOpenProjectNotes} />
         <RibbonButton icon={<Boxes size={20} className="text-teal-600" />} label="Global BOM" onClick={onOpenBOM} />
         <RibbonButton icon={<StopCircle size={20} className="text-red-600" />} label="Max-Stop" onClick={onOpenMaxStop} />
+
+        <Separator />
+
+        {/* Advanced Mechatronics Suite */}
+        <RibbonButton icon={<BatteryCharging size={20} className="text-emerald-600" />} label="Shared DC" onClick={onOpenSharedDcBus} />
+        <RibbonButton icon={<Waves size={20} className="text-blue-600" />} label="2-Mass Res" onClick={onOpenResonance} />
+        <RibbonButton icon={<Code size={20} className="text-indigo-600" />} label="PLC Export" onClick={onOpenPlcExport} />
+        <RibbonButton icon={<FileSpreadsheet size={20} className="text-sky-600" />} label="Scope Trace" onClick={onOpenScopeTrace} />
+        <RibbonButton icon={<Thermometer size={20} className="text-orange-600" />} label="Thermal Sim" onClick={onOpenThermalSim} />
+        <RibbonButton icon={<Sparkles size={20} className="text-purple-600" />} label="i_opt Solver" onClick={onOpenGearboxOptimizer} />
+        <RibbonButton icon={<GitBranch size={20} className="text-cyan-600" />} label="Single-Line" onClick={onOpenSingleLine} />
+        
+        {/* Machine Dynamics & Safety */}
+        <RibbonButton icon={<ShieldAlert size={20} className="text-amber-600" />} label="Fatigue" onClick={onOpenMechanicalFatigue} />
+        <RibbonButton icon={<Cpu size={20} className="text-blue-600" />} label="Direct Drive" onClick={onOpenDirectDrive} />
+        <RibbonButton icon={<Scissors size={20} className="text-purple-600" />} label="Multi Sync" onClick={onOpenMultiAxisSync} />
+        <RibbonButton icon={<Cog size={20} className="text-indigo-600" />} label="Optimus Cam" onClick={onOpenOptimusCam} highlight={true} />
+        <RibbonButton icon={<Lock size={20} className="text-red-600" />} label="Safe Motion" onClick={onOpenFunctionalSafety} />
 
         <Separator />
 

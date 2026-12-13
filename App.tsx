@@ -15,6 +15,18 @@ import { DocModal } from './components/modals/DocModal';
 import { AboutModal } from './components/modals/AboutModal';
 import { CatalogExplorerModal } from './components/modals/CatalogExplorerModal';
 import { ComponentDatasheetModal } from './components/modals/ComponentDatasheetModal';
+import { SharedDcBusModal } from './components/modals/SharedDcBusModal';
+import { MechanicalResonanceModal } from './components/modals/MechanicalResonanceModal';
+import { PlcCodeExportModal } from './components/modals/PlcCodeExportModal';
+import { ScopeTraceModal } from './components/modals/ScopeTraceModal';
+import { ThermalSimulationModal } from './components/modals/ThermalSimulationModal';
+import { GearboxOptimizerModal } from './components/modals/GearboxOptimizerModal';
+import { SingleLineDiagramModal } from './components/modals/SingleLineDiagramModal';
+import { MechanicalFatigueModal } from './components/modals/MechanicalFatigueModal';
+import { DirectDriveModal } from './components/modals/DirectDriveModal';
+import { MultiAxisSyncModal } from './components/modals/MultiAxisSyncModal';
+import { FunctionalSafetyModal } from './components/modals/FunctionalSafetyModal';
+import { OptimusCamModal } from './components/modals/OptimusCamModal';
 import { MotorSpec, DriveSpec, GearboxSpec } from './types';
 
 import { useProjectStore } from './store/useProjectStore';
@@ -57,6 +69,18 @@ const App = () => {
   const [isDocOpen, setIsDocOpen] = useState(false);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
+  const [isSharedDcBusOpen, setIsSharedDcBusOpen] = useState(false);
+  const [isResonanceOpen, setIsResonanceOpen] = useState(false);
+  const [isPlcExportOpen, setIsPlcExportOpen] = useState(false);
+  const [isScopeTraceOpen, setIsScopeTraceOpen] = useState(false);
+  const [isThermalSimOpen, setIsThermalSimOpen] = useState(false);
+  const [isGearboxOptimizerOpen, setIsGearboxOptimizerOpen] = useState(false);
+  const [isSingleLineOpen, setIsSingleLineOpen] = useState(false);
+  const [isFatigueOpen, setIsFatigueOpen] = useState(false);
+  const [isDirectDriveOpen, setIsDirectDriveOpen] = useState(false);
+  const [isMultiSyncOpen, setIsMultiSyncOpen] = useState(false);
+  const [isSafetyOpen, setIsSafetyOpen] = useState(false);
+  const [isOptimusCamOpen, setIsOptimusCamOpen] = useState(false);
   const [datasheetModal, setDatasheetModal] = useState<{ isOpen: boolean; type: 'motor' | 'drive' | 'gearbox'; item: any }>({
     isOpen: false,
     type: 'motor',
@@ -88,21 +112,37 @@ const App = () => {
     setClipboard,
     setSelectedNodeId,
     loadProject,
+    undo,
+    redo,
   } = useProjectStore();
 
-  // F1 Global Keyboard Shortcut for Documentation
+  const handleSave = () => downloadProjectFile(data, camTables, 'MotionSize Project');
+
+  // Global Keyboard Shortcuts (F1 for Docs, Ctrl+Z for Undo, Ctrl+Y / Ctrl+Shift+Z for Redo, Ctrl+S for Save)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F1') {
         e.preventDefault();
         setIsDocOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (e.shiftKey) {
+          e.preventDefault();
+          redo();
+        } else {
+          e.preventDefault();
+          undo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSave();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  const handleSave = () => downloadProjectFile(data, camTables, 'MotionSize Project');
+  }, [undo, redo, data, camTables]);
 
   const handleOpen = async () => {
     try {
@@ -285,6 +325,89 @@ const App = () => {
         gearbox={datasheetModal.type === 'gearbox' ? datasheetModal.item : undefined}
       />
 
+      {/* Advanced Mechatronics Suite Modals */}
+      <SharedDcBusModal
+        isOpen={isSharedDcBusOpen}
+        onClose={() => setIsSharedDcBusOpen(false)}
+        data={data}
+      />
+
+      <MechanicalResonanceModal
+        isOpen={isResonanceOpen}
+        onClose={() => setIsResonanceOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <PlcCodeExportModal
+        isOpen={isPlcExportOpen}
+        onClose={() => setIsPlcExportOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <ScopeTraceModal
+        isOpen={isScopeTraceOpen}
+        onClose={() => setIsScopeTraceOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <ThermalSimulationModal
+        isOpen={isThermalSimOpen}
+        onClose={() => setIsThermalSimOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <GearboxOptimizerModal
+        isOpen={isGearboxOptimizerOpen}
+        onClose={() => setIsGearboxOptimizerOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+        onApplyGearbox={(opt) => {
+          const targetId = selectedNodeId || (data[0]?.children?.[0]?.id || data[0]?.id);
+          if (targetId) {
+            updateNode(targetId, {
+              gearboxVendor: opt.vendor,
+              gearboxModel: opt.model,
+              gearboxRatio: opt.ratio,
+              gearboxEfficiency: opt.efficiencyPercent
+            });
+          }
+        }}
+      />
+
+      <SingleLineDiagramModal
+        isOpen={isSingleLineOpen}
+        onClose={() => setIsSingleLineOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <MechanicalFatigueModal
+        isOpen={isFatigueOpen}
+        onClose={() => setIsFatigueOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <DirectDriveModal
+        isOpen={isDirectDriveOpen}
+        onClose={() => setIsDirectDriveOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <MultiAxisSyncModal
+        isOpen={isMultiSyncOpen}
+        onClose={() => setIsMultiSyncOpen(false)}
+        data={data}
+      />
+
+      <FunctionalSafetyModal
+        isOpen={isSafetyOpen}
+        onClose={() => setIsSafetyOpen(false)}
+        selectedAxis={selectedNodeId ? findNode(data, selectedNodeId) : (data[0]?.children?.[0] || data[0])}
+      />
+
+      <OptimusCamModal
+        isOpen={isOptimusCamOpen}
+        onClose={() => setIsOptimusCamOpen(false)}
+      />
+
       {/* Main Layout */}
       <Ribbon 
         onAddAxis={addAxis} 
@@ -300,6 +423,18 @@ const App = () => {
         onOpenReport={() => setIsReportOpen(true)}
         onOpenDoc={() => setIsDocOpen(true)}
         onOpenAbout={() => setIsAboutOpen(true)}
+        onOpenSharedDcBus={() => setIsSharedDcBusOpen(true)}
+        onOpenResonance={() => setIsResonanceOpen(true)}
+        onOpenPlcExport={() => setIsPlcExportOpen(true)}
+        onOpenScopeTrace={() => setIsScopeTraceOpen(true)}
+        onOpenThermalSim={() => setIsThermalSimOpen(true)}
+        onOpenGearboxOptimizer={() => setIsGearboxOptimizerOpen(true)}
+        onOpenSingleLine={() => setIsSingleLineOpen(true)}
+        onOpenMechanicalFatigue={() => setIsFatigueOpen(true)}
+        onOpenDirectDrive={() => setIsDirectDriveOpen(true)}
+        onOpenMultiAxisSync={() => setIsMultiSyncOpen(true)}
+        onOpenFunctionalSafety={() => setIsSafetyOpen(true)}
+        onOpenOptimusCam={() => setIsOptimusCamOpen(true)}
         currentLang={currentLang}
         onLangChange={(lang: any) => setCurrentLang(lang)}
       />

@@ -4,13 +4,31 @@ import {
   InertiaComponent,
   calculateAxisDynamics,
   calculateThermalDerating,
+  getDetailedThermalDerating,
+  calculateOptimalGearboxRatio,
   calculateMaxStop,
   calculateRegenEnergyAndResistor,
   solveScaraIK,
-  calculateEquivalentBearingLife
+  calculateEquivalentBearingLife,
+  calculateTwoMassResonance,
+  simulateDynamicThermalProfile,
+  calculateMotorCableSizing,
+  calculateSharedDcBusEnergy,
+  findOptimalGearboxRatios,
+  calculateBallScrewFatigue,
+  calculateTimingBeltTension,
+  calculateRackPinionFatigue,
+  calculateLinearMotorDynamics,
+  calculateFunctionalSafetyLimits,
+  calculateHoldingBrakeVerification,
+  calculatePwmAndCableEffects,
+  calculateMotorLifeCycleCost
 } from './physics';
-import { MotionLaws } from './motionLaws';
+import { simulateFlyingShearProfile, simulateRotaryKnifeProfile } from './motionSynchronism';
+import { MotionLaws, generate7SegmentSCurve } from './motionLaws';
 import { simulateMotion } from '../engines/motionWorker';
+import { exportCustomCatalog, importCustomCatalog } from '../catalogData';
+import { exportCamTableToDXF, exportMotionProfileToCSV } from './exportUtils';
 
 describe('Physics Utilities', () => {
   it('calculates solid cylinder inertia correctly', () => {
@@ -159,5 +177,224 @@ describe('Physics Utilities', () => {
     expect(overloadedRes.lifeHours).toBeLessThan(5000);
     expect(overloadedRes.status).toBe('critical');
     expect(overloadedRes.warningMessage).toBeDefined();
+  });
+
+  it('calculates 2-mass resonance and notch filter frequencies correctly', () => {
+    // 2.5 kg·cm² motor, 7.5 kg·cm² load, 10 Nm/arcmin stiffness
+    const res = calculateTwoMassResonance(2.5, 7.5, 10);
+    expect(res.inertiaRatio).toBe(3);
+    expect(res.resonanceFreqHz).toBeGreaterThan(res.antiResonanceFreqHz);
+    expect(res.notchFilter.centerFrequencyHz).toBe(res.resonanceFreqHz);
+    expect(res.frequencyResponse.length).toBeGreaterThan(20);
+    expect(res.status).toBeDefined();
+  });
+
+  it('simulates dynamic thermal 2-body ODE model correctly', () => {
+    const therm = simulateDynamicThermalProfile(
+      7.5, // rated torque
+      18.0, // peak torque
+      40, // ambient
+      'Class F (155°C)',
+      5.0
+    );
+    expect(therm.timeSeries.length).toBeGreaterThan(10);
+    expect(therm.maxWindingTempC).toBeGreaterThan(40);
+    expect(therm.maxWindingTempC).toBeGreaterThan(therm.maxFrameTempC); // winding warms faster than frame
+    expect(therm.tempMarginC).toBeDefined();
+  });
+
+  it('calculates industrial motor cable sizing and voltage drop', () => {
+    const cable = calculateMotorCableSizing(8.5, 22.0, 20.0, 400.0, 8.0, 40.0);
+    expect(cable.recommendedSectionMm2).toBeGreaterThanOrEqual(1.5);
+    expect(cable.voltageDropPercent).toBeLessThan(3.0);
+    expect(cable.isCompliant).toBe(true);
+    expect(cable.copperHeatLossWatts).toBeGreaterThan(0);
+  });
+
+  it('calculates shared DC bus multi-axis power and capacitor sizing', () => {
+    const axisA = { axisName: 'Axis 1', timePoints: [0, 1, 2], powerWatts: [1500, 2000, -800] };
+    const axisB = { axisName: 'Axis 2', timePoints: [0, 1, 2], powerWatts: [-600, 1200, 1500] };
+    const busRes = calculateSharedDcBusEnergy([axisA, axisB], 2.0);
+
+    expect(busRes.totalMotoringEnergyKj).toBeGreaterThan(0);
+    expect(busRes.totalBrakingEnergyKj).toBeGreaterThan(0);
+    expect(busRes.requiredCapacitorModuleUf).toBeGreaterThan(0);
+    expect(busRes.annualEnergySavedKwh).toBeGreaterThanOrEqual(0);
+  });
+
+  it('finds optimal gearbox ratios via automated scanner', () => {
+    const dummyCatalog = [
+      { vendor: 'Wittenstein', model: 'NP015S-3', ratio: 3, efficiency: 97, mass: 1.5, nominalTorque: 50, maxAccelerationTorque: 80, maxInputSpeed: 6000 },
+      { vendor: 'Wittenstein', model: 'NP015S-5', ratio: 5, efficiency: 97, mass: 1.5, nominalTorque: 60, maxAccelerationTorque: 95, maxInputSpeed: 6000 },
+      { vendor: 'Wittenstein', model: 'NP015S-10', ratio: 10, efficiency: 97, mass: 1.8, nominalTorque: 70, maxAccelerationTorque: 110, maxInputSpeed: 6000 },
+    ];
+    const opts = findOptimalGearboxRatios(dummyCatalog, 50, 2.5, 1000, 2000, 15);
+    expect(opts.length).toBeGreaterThan(0);
+    expect(opts[0].overallScore).toBeGreaterThan(0);
+    expect(opts[0].badge).toBe('Best Overall');
+  });
+
+  it('calculates ball screw critical whirling speed and buckling load (ISO 3408)', () => {
+    const bs = calculateBallScrewFatigue(25, 10, 800, 'fixed-simple', 2500, 900, 2000, 18500);
+    expect(bs.criticalWhirlingSpeedRpm).toBeGreaterThan(1500);
+    expect(bs.permissibleSpeedRpm).toBeLessThan(bs.criticalWhirlingSpeedRpm);
+    expect(bs.eulerBucklingForceN).toBeGreaterThan(2500);
+    expect(bs.bucklingSafetyFactor).toBeGreaterThan(1.0);
+    expect(bs.nutFatigueLifeHours).toBeGreaterThan(1000);
+  });
+
+  it('calculates timing belt mounting preload and acoustic sonic frequency', () => {
+    const belt = calculateTimingBeltTension(12.0, 60.0, 450.0, 32.0);
+    expect(belt.tangentialForceN).toBeGreaterThan(0);
+    expect(belt.installationPreloadN).toBeGreaterThan(belt.tangentialForceN);
+    expect(belt.acousticFrequencyHz).toBeGreaterThan(10);
+    expect(belt.safetyMarginPercent).toBeGreaterThan(0);
+  });
+
+  it('calculates rack and pinion fatigue safety factors (ISO 6336)', () => {
+    const rp = calculateRackPinionFatigue(45.0, 2.0, 20, 24.0, 55);
+    expect(rp.toothRootSafetySf).toBeGreaterThan(1.0);
+    expect(rp.toothFlankPittingSafetySh).toBeGreaterThan(1.0);
+    expect(rp.pinionPitchDiameterMm).toBe(40);
+  });
+
+  it('calculates direct-drive linear motor thrust and magnetic attraction', () => {
+    const lin = calculateLinearMotorDynamics(25.0, 3.0, 25.0, 40.0);
+    expect(lin.peakThrustN).toBeGreaterThan(lin.continuousThrustN);
+    expect(lin.magneticAttractionForceN).toBeGreaterThan(lin.continuousThrustN * 2);
+    expect(lin.linearGuideExtraLoadPercent).toBeGreaterThan(0);
+  });
+
+  it('calculates functional safety motion limits (ISO 13849-1 / IEC 62061)', () => {
+    const safe = calculateFunctionalSafetyLimits(800.0, 45.0, 6000.0, 65.0, 18.0, 40.0);
+    expect(safe.stoCoastingDistanceMm).toBeGreaterThan(safe.ss1StoppingDistanceMm); // STO coasts longer than active SS1
+    expect(safe.brakeAbsorbedEnergyJoules).toBeGreaterThan(0);
+    expect(safe.recommendedSafetyZoneMm).toBeGreaterThan(safe.ss1StoppingDistanceMm);
+  });
+
+  it('simulates flying shear and rotary knife electronic cam profiles', () => {
+    const shear = simulateFlyingShearProfile(500, 600, 150, 0.15);
+    expect(shear.slaveProfile.length).toBeGreaterThan(20);
+    expect(shear.maxSlaveVelocityMmS).toBeGreaterThanOrEqual(600);
+
+    const knife = simulateRotaryKnifeProfile(300, 400, 800);
+    expect(knife.profile.length).toBeGreaterThan(20);
+    expect(knife.maxAngularVelocityRpm).toBeGreaterThan(0);
+  });
+
+  it('evaluates VDI 2143 Cycloidal and Poly7 motion laws at boundaries', () => {
+    const [s0, v0] = MotionLaws['Cycloidal'](0);
+    expect(s0).toBeCloseTo(0, 4);
+    expect(v0).toBeCloseTo(0, 4);
+
+    const [s1, v1] = MotionLaws['Cycloidal'](1);
+    expect(s1).toBeCloseTo(1, 4);
+    expect(v1).toBeCloseTo(0, 4);
+
+    const [sp0, vp0, ap0, jp0] = MotionLaws['Poly7'](0);
+    expect(sp0).toBeCloseTo(0, 4);
+    expect(vp0).toBeCloseTo(0, 4);
+    expect(ap0).toBeCloseTo(0, 4);
+    expect(jp0).toBeCloseTo(0, 4); // Zero jerk at start
+  });
+
+  it('generates an industrial 7-segment S-curve profile with limited jerk', () => {
+    const res = generate7SegmentSCurve(150, 600, 3000, 30000, 0.005);
+    expect(res.points.length).toBeGreaterThan(10);
+    expect(res.totalDuration).toBeGreaterThan(0);
+    expect(res.actualPeakVelocity).toBeGreaterThan(0);
+
+    const lastPoint = res.points[res.points.length - 1];
+    expect(lastPoint.pos).toBeCloseTo(150, 0);
+    expect(lastPoint.vel).toBeCloseTo(0, 1);
+  });
+
+  it('calculates optimal gearbox ratio for dynamic inertia matching', () => {
+    // JL = 25 kg*cm2, JM = 1.0 kg*cm2 -> exactDynamicRatio = sqrt(25/1) = 5.0
+    const opt = calculateOptimalGearboxRatio(25, 1.0, 500, 3000);
+    expect(opt.exactDynamicRatio).toBe(5.0);
+    expect(opt.recommendedCatalogRatios.length).toBeGreaterThan(0);
+    
+    // Check that ratio 5 has the highest score
+    const best = opt.recommendedCatalogRatios[0];
+    expect(best.ratio).toBe(5);
+    expect(best.inertiaRatio).toBe(1.0);
+    expect(best.score).toBe(100);
+  });
+
+  it('evaluates IEC 60034 thermal derating with ambient temperature and altitude', () => {
+    const derateStandard = getDetailedThermalDerating(40, 1000);
+    expect(derateStandard.totalFactor).toBe(1.0);
+
+    const derateHighAltitude = getDetailedThermalDerating(50, 2000);
+    expect(derateHighAltitude.tempFactor).toBeLessThan(1.0);
+    expect(derateHighAltitude.altitudeFactor).toBeLessThan(1.0);
+    expect(derateHighAltitude.totalFactor).toBeLessThan(0.85);
+  });
+
+  it('exports and imports OEM custom component catalog in JSON format', () => {
+    const jsonStr = exportCustomCatalog();
+    expect(jsonStr).toContain('MotionSize-OEM-Catalog');
+
+    const imported = importCustomCatalog(jsonStr);
+    expect(imported.success).toBe(true);
+    expect(imported.error).toBeUndefined();
+  });
+
+  it('verifies holding brake safety and emergency stopping distance (EN ISO 13849 / EN 81)', () => {
+    const res = calculateHoldingBrakeVerification(3.5, 10.0, 3000, 0.005, 10, 5, 2000, 40);
+    expect(res.safetyFactor).toBeCloseTo(2.86, 1);
+    expect(res.isBrakeSafe).toBe(true);
+    expect(res.freeCoastingDistanceMm).toBeGreaterThan(0);
+    expect(res.totalEmergencyStoppingDistanceMm).toBeGreaterThan(res.freeCoastingDistanceMm);
+    expect(res.isThermalSafe).toBe(true);
+
+    // Unsafe brake scenario: required 8 Nm, brake rated 10 Nm -> S = 1.25 < 2.0
+    const unsafe = calculateHoldingBrakeVerification(8.0, 10.0);
+    expect(unsafe.isBrakeSafe).toBe(false);
+  });
+
+  it('evaluates PWM inverter derating, cable voltage drop, and reflection dV/dt (IEC 60034-18-41)', () => {
+    const cableShort = calculatePwmAndCableEffects(10.0, 4.0, 10.0, 2.5, 540);
+    expect(cableShort.pwmDeratingFactor).toBe(1.0);
+    expect(cableShort.effectiveContinuousCurrentA).toBe(10.0);
+    expect(cableShort.isVoltageDropAcceptable).toBe(true);
+    expect(cableShort.isPeakVoltageSafe).toBe(true);
+
+    const cableLong = calculatePwmAndCableEffects(10.0, 16.0, 80.0, 2.5, 540);
+    expect(cableLong.pwmDeratingFactor).toBeLessThan(0.7);
+    expect(cableLong.effectiveContinuousCurrentA).toBeLessThan(7.0);
+    expect(cableLong.filterRecommendation).toContain('Sinusoidal');
+  });
+
+  it('calculates 10-year motor life cycle cost and efficiency class (IEC 60034-30-2)', () => {
+    const lcc = calculateMotorLifeCycleCost(4.0, 93.0, 4000, 10, 0.20, 1200, 50);
+    expect(lcc.efficiencyClass).toBe('IE4');
+    expect(lcc.annualEnergyKwh).toBeGreaterThan(0);
+    expect(lcc.totalLccEuro).toBeGreaterThan(lcc.annualElectricityCostEuro);
+    expect(lcc.energyCostSharePercent).toBeGreaterThan(80); // Typically >80% is electricity
+  });
+
+  it('generates CAD DXF vector profiles and time-series CSV', () => {
+    const points = [
+      { x: 0, y: 0 },
+      { x: 90, y: 25 },
+      { x: 180, y: 50 },
+      { x: 270, y: 25 },
+      { x: 360, y: 0 }
+    ];
+    const dxf = exportCamTableToDXF(points, 'Cam_Test', { isRotaryDiscCam: true, baseRadiusMm: 50 });
+    expect(dxf).toContain('SECTION');
+    expect(dxf).toContain('POLYLINE');
+    expect(dxf).toContain('Cam_Test');
+    expect(dxf).toContain('EOF');
+
+    const csv = exportMotionProfileToCSV([
+      { t: 0, pos: 0, vel: 0, acc: 0, jerk: 0, torque: 0 },
+      { t: 0.1, pos: 5, vel: 50, acc: 500, jerk: 5000, torque: 3.2 }
+    ], 'Axis_Test');
+    expect(csv).toContain('Time (s)');
+    expect(csv).toContain('Position');
+    expect(csv).toContain('Motor Torque (Nm)');
   });
 });

@@ -219,6 +219,77 @@ export const simulateMotion = (
         a = ((2 * Math.PI * S) / (T * T)) * Math.sin((2 * Math.PI * t) / T);
         j = ((4 * Math.pow(Math.PI, 2) * S) / Math.pow(T, 3)) * Math.cos((2 * Math.PI * t) / T);
         v1 = 0;
+      } else if (seg.type === 'Poly7') {
+        // VDI 2143 4-5-6-7 polynomial
+        const u = Math.min(1, Math.max(0, t / T));
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const u4 = u3 * u;
+        const u5 = u4 * u;
+        const u6 = u5 * u;
+        const u7 = u6 * u;
+        const sNorm = 35 * u4 - 84 * u5 + 70 * u6 - 20 * u7;
+        const vNorm = 140 * u3 - 420 * u4 + 420 * u5 - 140 * u6;
+        const aNorm = 420 * u2 - 1680 * u3 + 2100 * u4 - 840 * u5;
+        const jNorm = 840 * u - 5040 * u2 + 8400 * u3 - 4200 * u4;
+
+        s = S * sNorm;
+        v = (S / T) * vNorm;
+        a = (S / (T * T)) * aNorm;
+        j = (S / Math.pow(T, 3)) * jNorm;
+        v1 = 0;
+      } else if (seg.type === '7-Segment S-Curve') {
+        // Analytical 7-segment finite-jerk profile across time T and distance S
+        const tj = T / 6;
+        const ta = T / 6;
+        const tv = T / 3;
+        const jMax = (S >= 0 ? 1 : -1) * (Math.abs(S) / Math.max(1e-6, tj * (tj + ta) * (2 * tj + ta + tv)));
+        const aMax = jMax * tj;
+        const vMax = aMax * (tj + ta);
+
+        if (t <= tj) {
+          j = jMax;
+          a = jMax * t;
+          v = 0.5 * jMax * t * t;
+          s = (1 / 6) * jMax * Math.pow(t, 3);
+        } else if (t <= tj + ta) {
+          const t1 = t - tj;
+          j = 0;
+          a = aMax;
+          v = 0.5 * aMax * tj + aMax * t1;
+          s = (1 / 6) * aMax * tj * tj + 0.5 * aMax * tj * t1 + 0.5 * aMax * t1 * t1;
+        } else if (t <= 2 * tj + ta) {
+          const t2 = t - (tj + ta);
+          j = -jMax;
+          a = aMax - jMax * t2;
+          v = vMax - 0.5 * jMax * Math.pow(tj - t2, 2);
+          s = aMax * (tj + ta) * t2 - 0.5 * aMax * t2 * t2 + (1 / 6) * jMax * Math.pow(t2, 3);
+        } else if (t <= 2 * tj + ta + tv) {
+          const t3 = t - (2 * tj + ta);
+          j = 0;
+          a = 0;
+          v = vMax;
+          s = 0.5 * S + vMax * (t3 - tv / 2);
+        } else if (t <= 3 * tj + ta + tv) {
+          const t4 = t - (2 * tj + ta + tv);
+          j = -jMax;
+          a = -jMax * t4;
+          v = vMax - 0.5 * jMax * t4 * t4;
+          s = S - ((1 / 6) * jMax * Math.pow(T - t, 3));
+        } else if (t <= 3 * tj + 2 * ta + tv) {
+          const t5 = t - (3 * tj + ta + tv);
+          j = 0;
+          a = -aMax;
+          v = vMax - 0.5 * aMax * tj - aMax * t5;
+          s = S - (0.5 * aMax * (T - t) * (T - t));
+        } else {
+          const t6 = T - t;
+          j = jMax;
+          a = -jMax * t6;
+          v = 0.5 * jMax * t6 * t6;
+          s = S - (1 / 6) * jMax * Math.pow(t6, 3);
+        }
+        v1 = 0;
       } else if (seg.type === 'Triangle') {
         const vPeak = (2 * S) / T;
         const halfT = T / 2;
