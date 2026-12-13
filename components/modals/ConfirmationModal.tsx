@@ -1,5 +1,7 @@
 import React from 'react';
-import { AlertTriangle, Info, CheckCircle } from 'lucide-react';
+import { AlertTriangle, Info } from 'lucide-react';
+import { ModalShell } from '../ui/ModalShell';
+import { useI18n } from '../../i18n/I18nContext';
 
 type ModalVariant = 'danger' | 'info';
 
@@ -14,55 +16,52 @@ interface ConfirmationModalProps {
   variant?: ModalVariant;
 }
 
-export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({ 
-  isOpen, 
-  title, 
-  message, 
-  onConfirm, 
-  onCancel, 
-  confirmLabel = "Yes", 
-  cancelLabel = "No",
+export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
+  isOpen,
+  title,
+  message,
+  onConfirm,
+  onCancel,
+  confirmLabel,
+  cancelLabel,
   variant = 'info'
 }) => {
-  if (!isOpen) return null;
-
+  const { t } = useI18n();
   const isDanger = variant === 'danger';
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/30 backdrop-blur-[1px]">
-      <div className="bg-win-bg border border-gray-400 shadow-xl w-80 font-sans text-xs">
-        <div className={`px-2 py-1 border-b border-gray-300 flex items-center font-bold
-            ${isDanger ? 'bg-gradient-to-r from-red-100 to-gray-100 text-gray-700' : 'bg-gradient-to-r from-blue-100 to-gray-100 text-gray-700'}
-        `}>
-          {isDanger ? (
-            <AlertTriangle size={14} className="mr-2 text-red-600" />
-          ) : (
-            <Info size={14} className="mr-2 text-blue-600" />
-          )}
-          {title}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onCancel}
+      title={title}
+      icon={isDanger ? <AlertTriangle size={16} /> : <Info size={16} />}
+      iconBgClass={isDanger ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'}
+      maxWidthClass="max-w-sm"
+      bodyClassName="p-5 text-center space-y-3"
+      footer={
+        <div className="flex justify-end space-x-2 w-full">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-1.5 bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-600 rounded-md font-medium text-slate-700 dark:text-slate-200"
+          >
+            {cancelLabel || t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`px-4 py-1.5 rounded-md font-bold text-white shadow-sm ${
+              isDanger ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'
+            }`}
+          >
+            {confirmLabel || t('common.confirm')}
+          </button>
         </div>
-        <div className="p-4 bg-white flex flex-col items-center text-center">
-          <div className="mb-4 text-gray-700">
-            {message}
-          </div>
-          <div className="flex space-x-3 w-full justify-center">
-             <button 
-               onClick={onConfirm}
-               className={`px-4 py-1 bg-white border border-gray-300 rounded shadow-sm font-medium w-20
-                 ${isDanger ? 'hover:bg-red-50 hover:border-red-300 text-gray-700' : 'hover:bg-blue-50 hover:border-blue-300 text-gray-700'}
-               `}
-             >
-               {confirmLabel}
-             </button>
-             <button 
-               onClick={onCancel}
-               className="px-4 py-1 bg-white border border-gray-300 hover:bg-gray-50 rounded shadow-sm text-gray-700 w-20"
-             >
-               {cancelLabel}
-             </button>
-          </div>
-        </div>
+      }
+    >
+      <div className="text-slate-700 dark:text-slate-200 text-xs leading-relaxed">
+        {message}
       </div>
-    </div>
+    </ModalShell>
   );
 };

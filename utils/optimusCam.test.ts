@@ -211,18 +211,23 @@ describe('CAD/CAM/CNC & PLC Cam Table Post-Processor', () => {
     { x: -50, y: 0 }
   ];
 
-  it('generates valid STEP AP242 and IGES 5.3 file structures', () => {
+  it('generates full-contour STEP AP242 B-spline and valid IGES Form 12 T counts', () => {
     const step = generateStepAp242Cam(testPts, 'TestCam');
     expect(step).toContain('ISO-10303-21;');
-    expect(step).toContain('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF');
+    expect(step).toContain('B_SPLINE_CURVE_WITH_KNOTS');
     expect(step).toContain('END-ISO-10303-21;');
+    const cartesianMatches = step.match(/CARTESIAN_POINT\(/g) ?? [];
+    expect(cartesianMatches.length).toBeGreaterThanOrEqual(testPts.length);
 
     const iges = generateIgesCam(testPts, 'TestCam');
     expect(iges).toContain('OPTIMUS-CAM IGES 5.3 Model');
     expect(iges).toContain('1H,,1H;');
+    const lines = iges.trimEnd().split('\n');
+    const tLine = lines[lines.length - 1];
+    expect(tLine).toMatch(/S\s+\d+G\s+\d+D\s+\d+P\s+\d+\s+T\s+1/);
   });
 
-  it('generates Sinumerik 840D, Heidenhain, and ISO 6983 G-Codes', () => {
+  it('generates Sinumerik 840D, Heidenhain without +- signs, and ISO 6983 G-Codes', () => {
     const isoCode = generateCncGCode(testPts, 'TestCam', { dialect: 'iso_standard' });
     expect(isoCode).toContain('G21 G90 G40 G80');
     expect(isoCode).toContain('M30');
@@ -234,6 +239,8 @@ describe('CAD/CAM/CNC & PLC Cam Table Post-Processor', () => {
     const heidCode = generateCncGCode(testPts, 'TestCam', { dialect: 'heidenhain_klartext' });
     expect(heidCode).toContain('BEGIN PGM');
     expect(heidCode).toContain('BLK FORM');
+    expect(heidCode).not.toContain('+-');
+    expect(heidCode).toContain('-30.');
   });
 
   it('generates Beckhoff TwinCAT and Siemens TO_Cam XML definitions', () => {

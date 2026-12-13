@@ -1932,7 +1932,7 @@ export const defaultMotorCatalog: MotorSpec[] = [
     "stallTorque": 2.0,
     "ratedTorque": 2.0,
     "peakTorque": 6.0,
-    "ratedPower": 0.75,
+    "ratedPower": 1.05,
     "ratedCurrent": 3.8,
     "stallCurrent": 3.8,
     "peakCurrent": 14.5,
@@ -1980,7 +1980,7 @@ export const defaultMotorCatalog: MotorSpec[] = [
     "stallTorque": 4.0,
     "ratedTorque": 4.0,
     "peakTorque": 14.0,
-    "ratedPower": 1.4,
+    "ratedPower": 1.68,
     "ratedCurrent": 5.8,
     "stallCurrent": 5.8,
     "peakCurrent": 24.0,
@@ -8340,35 +8340,68 @@ export function exportCustomCatalog(): string {
 export function importCustomCatalog(jsonStr: string): { success: boolean; motorsCount: number; drivesCount: number; gearboxesCount: number; error?: string } {
   try {
     const data = JSON.parse(jsonStr);
-    const motors = Array.isArray(data.motors) ? data.motors : [];
-    const drives = Array.isArray(data.drives) ? data.drives : [];
-    const gearboxes = Array.isArray(data.gearboxes) ? data.gearboxes : [];
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('Catalog JSON must be an object');
+    }
+    const motorsRaw = Array.isArray(data.motors) ? data.motors : [];
+    const drivesRaw = Array.isArray(data.drives) ? data.drives : [];
+    const gearboxesRaw = Array.isArray(data.gearboxes) ? data.gearboxes : [];
 
-    motors.forEach((m: MotorSpec) => {
-      if (m && m.model && m.vendor) saveCustomMotor(m);
+    const isFinitePos = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+    let motorsCount = 0;
+    motorsRaw.forEach((m: MotorSpec) => {
+      if (
+        m && typeof m === 'object' &&
+        typeof m.model === 'string' && m.model.trim() !== '' &&
+        typeof m.vendor === 'string' && m.vendor.trim() !== '' &&
+        isFinitePos(m.ratedTorque) && isFinitePos(m.ratedSpeed)
+      ) {
+        saveCustomMotor(m);
+        motorsCount++;
+      }
     });
 
-    drives.forEach((d: DriveSpec) => {
-      if (d && d.model && d.vendor) saveCustomDrive(d);
+    let drivesCount = 0;
+    drivesRaw.forEach((d: DriveSpec) => {
+      if (
+        d && typeof d === 'object' &&
+        typeof d.model === 'string' && d.model.trim() !== '' &&
+        typeof d.vendor === 'string' && d.vendor.trim() !== '' &&
+        isFinitePos(d.maxCurrent)
+      ) {
+        saveCustomDrive(d);
+        drivesCount++;
+      }
     });
 
-    gearboxes.forEach((g: GearboxSpec) => {
-      if (g && g.model && g.vendor) saveCustomGearbox(g);
+    let gearboxesCount = 0;
+    gearboxesRaw.forEach((g: GearboxSpec) => {
+      if (
+        g && typeof g === 'object' &&
+        typeof g.model === 'string' && g.model.trim() !== '' &&
+        typeof g.vendor === 'string' && g.vendor.trim() !== '' &&
+        isFinitePos(g.ratio)
+      ) {
+        saveCustomGearbox(g);
+        gearboxesCount++;
+      }
     });
 
     return {
       success: true,
-      motorsCount: motors.length,
-      drivesCount: drives.length,
-      gearboxesCount: gearboxes.length
+      motorsCount,
+      drivesCount,
+      gearboxesCount
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Invalid OEM Catalog JSON format';
     return {
       success: false,
       motorsCount: 0,
       drivesCount: 0,
       gearboxesCount: 0,
-      error: err.message || 'Invalid OEM Catalog JSON format'
+      error: msg
     };
   }
 }

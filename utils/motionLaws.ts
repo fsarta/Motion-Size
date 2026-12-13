@@ -29,83 +29,82 @@ export const MotionLaws: Record<CamMotionLaw, (u: number) => [number, number, nu
         ];
     },
     'Modified Sine': (u) => {
-        // Standard VDI 2143 Modified Sine Motion Law
+        // Standard VDI 2143 Modified Sine Motion Law (C^3 continuous)
         const uC = Math.min(1, Math.max(0, u));
         const pi = Math.PI;
-        const A = (pi * pi) / (4 + pi); // ~5.5280
-        const v1_8 = A / (4 * pi);
-        const s1_8 = (A / (4 * pi)) * (1 / 8) - A / (16 * pi * pi);
+        const c = pi / (4 + pi);
+        const A = 4 * pi * c; // ~5.5280
+        const s1_8 = c * (1 / 8 - 1 / (4 * pi));
 
         if (uC <= 1 / 8) {
-            const angle = 4 * pi * uC;
-            const a = A * Math.sin(angle);
-            const v = (A / (4 * pi)) * (1 - Math.cos(angle));
-            const s = (A / (4 * pi)) * uC - (A / (16 * pi * pi)) * Math.sin(angle);
-            const j = A * 4 * pi * Math.cos(angle);
+            const phi = 4 * pi * uC;
+            const s = c * (uC - Math.sin(phi) / (4 * pi));
+            const v = c * (1 - Math.cos(phi));
+            const a = A * Math.sin(phi);
+            const j = 4 * pi * A * Math.cos(phi);
             return [s, v, a, j];
         } else if (uC <= 7 / 8) {
-            const du = uC - 1 / 8;
+            const tau = uC - 1 / 8;
             const w = (4 * pi) / 3;
-            const a = A * Math.cos(w * du);
-            const v = v1_8 + (A / w) * Math.sin(w * du);
-            const s = s1_8 + v1_8 * du + (A / (w * w)) * (1 - Math.cos(w * du));
-            const j = -A * w * Math.sin(w * du);
+            const psi = w * tau;
+            const s = s1_8 + c * tau + ((9 * c) / (4 * pi)) * (1 - Math.cos(psi));
+            const v = c * (1 + 3 * Math.sin(psi));
+            const a = A * Math.cos(psi);
+            const j = -A * w * Math.sin(psi);
             return [s, v, a, j];
         } else {
-            const du = uC - 7 / 8;
-            const angle = 4 * pi * du;
-            const a = -A * Math.sin(angle);
-            const v = (A / (4 * pi)) * (1 + Math.cos(angle));
-            const s = 1 - (A / (4 * pi)) * (1 - uC) + (A / (16 * pi * pi)) * Math.sin(4 * pi * (1 - uC));
-            const j = -A * 4 * pi * Math.cos(angle);
+            const xi = 1 - uC;
+            const phi = 4 * pi * xi;
+            const s = 1 - c * (xi - Math.sin(phi) / (4 * pi));
+            const v = c * (1 - Math.cos(phi));
+            const a = -A * Math.sin(phi);
+            const j = 4 * pi * A * Math.cos(phi);
             return [Math.min(1, Math.max(0, s)), Math.max(0, v), a, j];
         }
     },
     'Modified Trapezoid': (u) => {
-        // Standard VDI 2143 Modified Trapezoidal Motion Law
+        // Standard VDI 2143 Modified Trapezoidal Motion Law (C^2 continuous)
         const uC = Math.min(1, Math.max(0, u));
         const pi = Math.PI;
-        // Normalized constant for Modified Trapezoid
-        const C = 4 / (pi + 2); // ~0.7779
-        const A = C * pi;       // Peak acceleration ~4.888
-        
+        const c = 2 / (pi + 2);
+        const A = 4 * pi * c; // ~4.8881
+        const s1 = c * (1 / 8 - 1 / (4 * pi));
+        const v2 = c * (1 + pi);
+        const s2 = s1 + c / 4 + A / 32;
+        const s3 = 1 - s2;
+
         if (uC <= 1 / 8) {
-            const a = A * Math.sin(4 * pi * uC);
-            const v = (A / (4 * pi)) * (1 - Math.cos(4 * pi * uC));
-            const s = (A / (4 * pi)) * uC - (A / (16 * pi * pi)) * Math.sin(4 * pi * uC);
-            const j = A * 4 * pi * Math.cos(4 * pi * uC);
+            const phi = 4 * pi * uC;
+            const s = c * (uC - Math.sin(phi) / (4 * pi));
+            const v = c * (1 - Math.cos(phi));
+            const a = A * Math.sin(phi);
+            const j = 4 * pi * A * Math.cos(phi);
             return [s, v, a, j];
         } else if (uC <= 3 / 8) {
-            const du = uC - 1 / 8;
-            const v0 = A / (4 * pi);
-            const s0 = (A / (4 * pi)) * (1 / 8) - A / (16 * pi * pi);
-            const a = A;
-            const v = v0 + A * du;
-            const s = s0 + v0 * du + 0.5 * A * du * du;
-            return [s, v, a, 0];
+            const tau = uC - 1 / 8;
+            const s = s1 + c * tau + 0.5 * A * tau * tau;
+            const v = c + A * tau;
+            return [s, v, A, 0];
         } else if (uC <= 5 / 8) {
-            const du = uC - 3 / 8;
-            const v0 = A / (4 * pi) + A * 0.25;
-            const s0 = (A / (4 * pi)) * (1 / 8) - A / (16 * pi * pi) + (A / (4 * pi)) * 0.25 + 0.5 * A * 0.25 * 0.25;
-            const a = A * Math.cos(4 * pi * du);
-            const v = v0 + (A / (4 * pi)) * Math.sin(4 * pi * du);
-            const s = s0 + v0 * du + (A / (16 * pi * pi)) * (1 - Math.cos(4 * pi * du));
-            const j = -A * 4 * pi * Math.sin(4 * pi * du);
+            const tau = uC - 3 / 8;
+            const phi = 4 * pi * tau;
+            const s = s2 + v2 * tau + (c / (4 * pi)) * (1 - Math.cos(phi));
+            const v = v2 + c * Math.sin(phi);
+            const a = A * Math.cos(phi);
+            const j = -4 * pi * A * Math.sin(phi);
             return [s, v, a, j];
         } else if (uC <= 7 / 8) {
-            const du = uC - 5 / 8;
-            const v0 = A / (4 * pi) + A * 0.25;
-            const s0 = 0.5;
-            const a = -A;
-            const v = v0 - A * du;
-            const s = s0 + v0 * du - 0.5 * A * du * du;
-            return [s, v, a, 0];
+            const tau = uC - 5 / 8;
+            const s = s3 + v2 * tau - 0.5 * A * tau * tau;
+            const v = v2 - A * tau;
+            return [s, v, -A, 0];
         } else {
-            const du = uC - 7 / 8;
-            const a = -A * Math.sin(4 * pi * (1 - uC));
-            const v = (A / (4 * pi)) * (1 - Math.cos(4 * pi * (1 - uC)));
-            const s = 1 - ((A / (4 * pi)) * (1 - uC) - (A / (16 * pi * pi)) * Math.sin(4 * pi * (1 - uC)));
-            const j = A * 4 * pi * Math.cos(4 * pi * (1 - uC));
+            const xi = 1 - uC;
+            const phi = 4 * pi * xi;
+            const s = 1 - c * (xi - Math.sin(phi) / (4 * pi));
+            const v = c * (1 - Math.cos(phi));
+            const a = -A * Math.sin(phi);
+            const j = 4 * pi * A * Math.cos(phi);
             return [Math.min(1, Math.max(0, s)), Math.max(0, v), a, j];
         }
     },
@@ -183,7 +182,7 @@ export function generate7SegmentSCurve(
     // Displacement during acceleration phase:
     // s_acc = vMax * (Tj + 0.5 * Ta)
     let sAcc = vMax * (Tj + 0.5 * Ta);
-    let Tv = 0;
+    let Tv: number;
 
     if (sTarget >= 2 * sAcc) {
         // Full profile with constant velocity phase
@@ -202,9 +201,11 @@ export function generate7SegmentSCurve(
             vMax = aMax * Tj;
         } else {
             // Reaches aMax, solve quadratic for Ta: aMax * (Tj + Ta) * (Tj + 0.5 * Ta) = 0.5 * sTarget
+            // => 0.5 * Ta^2 + 1.5 * Tj * Ta + (Tj^2 - 0.5 * sTarget / aMax) = 0
+            // => Ta = -1.5 * Tj + 0.5 * sqrt(Tj^2 + 4 * sTarget / aMax)
             Tj = aMax / J;
             const disc = Math.pow(Tj, 2) + 4 * (sTarget / aMax);
-            Ta = Math.max(0, -Tj + 0.5 * Math.sqrt(disc));
+            Ta = Math.max(0, -1.5 * Tj + 0.5 * Math.sqrt(disc));
             vMax = aMax * (Tj + Ta);
         }
         sAcc = 0.5 * sTarget;
@@ -219,16 +220,17 @@ export function generate7SegmentSCurve(
     const t7 = t6 + Tj;
     const totalDuration = t7;
 
+    const dtStep = Math.max(1e-4, timeStep);
     const points: SevenSegmentProfilePoint[] = [];
-    const steps = Math.ceil(totalDuration / timeStep);
+    const steps = Math.max(1, Math.min(20000, Math.ceil(totalDuration / dtStep)));
 
     for (let step = 0; step <= steps; step++) {
-        const t = Math.min(step * timeStep, totalDuration);
-        let curP = 0;
-        let curV = 0;
-        let curA = 0;
-        let curJ = 0;
-        let seg: 1 | 2 | 3 | 4 | 5 | 6 | 7 = 1;
+        const t = Math.min(step * dtStep, totalDuration);
+        let curP: number;
+        let curV: number;
+        let curA: number;
+        let curJ: number;
+        let seg: 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
         if (t <= t1) {
             seg = 1;

@@ -1,18 +1,23 @@
 {
   "name": "motion-size",
-  "private": true,
-  "version": "0.0.0",
+  "private": false,
+  "version": "2.5.0",
+  "description": "Professional electromechanical motion sizing suite: servo axis sizing, gearbox optimization, cam synthesis, thermal, resonance and functional-safety verification.",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write \"**/*.{ts,tsx,css,md,json}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,css,md,json}\""
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.2",
-    "@types/react": "^18.3.31",
-    "@types/react-dom": "^18.3.7",
     "immer": "^11.1.11",
     "lucide-react": "^0.561.0",
     "react": "^18.3.1",
@@ -22,9 +27,18 @@
     "zustand": "^5.0.14"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.14.0",
+    "@types/react": "^18.3.31",
+    "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^5.0.0",
+    "eslint": "^10.12.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-unused-imports": "^4.4.1",
+    "prettier": "^3.9.10",
     "typescript": "~5.8.2",
+    "typescript-eslint": "^8.71.1",
     "vite": "^6.2.0",
     "vitest": "^4.1.10"
   }

@@ -1,7 +1,11 @@
-import React, { useState } from 'react';
-import { X, Upload, FileSpreadsheet, Activity, CheckCircle2, AlertTriangle, Play, RefreshCw } from 'lucide-react';
-import { TreeNode } from '../../types';
+import React, { useMemo, useState } from 'react';
+import { Upload, FileSpreadsheet, AlertTriangle, RefreshCw, ArrowDownToLine } from 'lucide-react';
+import { TreeNode, MotionSegment } from '../../types';
 import { parseScopeTraceCsv, TraceIngestionResult } from '../../utils/traceIngestion';
+import { useProjectStore } from '../../store/useProjectStore';
+import { useToast } from '../ui/Toast';
+import { ModalShell } from '../ui/ModalShell';
+import { InteractiveChart } from '../ui/InteractiveChart';
 
 interface ScopeTraceModalProps {
   isOpen: boolean;
@@ -14,10 +18,11 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { updateNode } = useProjectStore();
+  const toast = useToast();
   const [traceResult, setTraceResult] = useState<TraceIngestionResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Default sample trace for quick demonstration
   const handleLoadSample = () => {
     const sampleCsv = `Time_s,Position_mm,Speed_rpm,Torque_Nm
 0.00,0.0,0.0,0.5
@@ -37,13 +42,14 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
       const res = parseScopeTraceCsv(sampleCsv, 'Sample_Drive_Scope.csv');
       setTraceResult(res);
       setErrorMsg(null);
-    } catch (e: any) {
-      setErrorMsg(e.message);
+    } catch (e: unknown) {
+      setErrorMsg(e instanceof Error ? e.message : 'Failed to parse CSV');
     }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
@@ -53,194 +59,238 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
         const res = parseScopeTraceCsv(text, file.name);
         setTraceResult(res);
         setErrorMsg(null);
-      } catch (err: any) {
-        setErrorMsg(err.message);
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to parse CSV');
       }
     };
     reader.readAsText(file);
   };
 
-  if (!isOpen) return null;
+  const handleImportToAxis = () => {
+    if (!traceResult || traceResult.points.length < 2) return;
+    if (!selectedAxis || selectedAxis.type !== 'axis') {
+      toast.warning('Select a target axis first to import the trace profile.');
+      return;
+    }
+
+    const pts = traceResult.points;
+    const isLinear = selectedAxis.parameters?.axisUsage === 'Linear';
+    const feed = Number(selectedAxis.parameters?.feedConstant || (isLinear ? 10 : 360));
+    // Downsample trace to <= 20 piecewise Accel/Decel segments for Motion Profile Editor
+    const step = Math.max(1, Math.floor(pts.length / 20));
+    const segments: MotionSegment[] = [];
+    for (let i = 0; i < pts.length - 1; i += step) {
+      const nextIdx = Math.min(pts.length - 1, i + step);
+      const p0 = pts[i];
+      const p1 = pts[nextIdx];
+      const dt = Math.max(0.01, Number((p1.timeSec - p0.timeSec).toFixed(4)));
+      const dPos = Number((p1.positionMm - p0.positionMm).toFixed(3));
+      const vEnd = isLinear ? (p1.velocityRpm / 60) * feed : p1.velocityRpm * 6;
+      const vStart = isLinear ? (p0.velocityRpm / 60) * feed : p0.velocityRpm * 6;
+      const accel = Math.abs((vEnd - vStart) / dt);
+      segments.push({
+        id: `trace-${i}-${Date.now()}`,
+        type: 'Accel/Decel',
+        duration: dt,
+        distance: dPos,
+        velocity: Number(vEnd.toFixed(2)),
+        accel: Number(accel.toFixed(1)),
+        decel: Number(accel.toFixed(1)),
+        jerk: 0,
+        payload: Number(p1.torqueNm.toFixed(2)),
+        calcTarget: 'distance'
+      });
+    }
+
+    updateNode(selectedAxis.id, {
+      profileType: 'Time Based',
+      motionProfileData: JSON.stringify(segments)
+    });
+    toast.success(`Imported ${segments.length} trace segments into "${selectedAxis.label}"`);
+    onClose();
+  };
 
   const p = selectedAxis?.parameters || {};
   const ratedTorque = parseFloat(String(p.ratedTorque || 7.5));
   const peakTorque = parseFloat(String(p.peakTorque || 18.0));
   const ratedSpeed = parseFloat(String(p.ratedSpeed || 3000));
 
+  const xValues = useMemo(
+    () => (traceResult ? traceResult.points.map((pt) => pt.timeSec) : []),
+    [traceResult]
+  );
+  const chartSeries = useMemo(
+    () =>
+      traceResult
+        ? [
+            {
+              id: 'vel',
+              label: 'Velocity',
+              color: '#2563eb',
+              unit: 'RPM',
+              values: traceResult.points.map((pt) => pt.velocityRpm),
+              strokeWidth: 2.2
+            },
+            {
+              id: 'trq',
+              label: 'Torque',
+              color: '#d97706',
+              unit: 'Nm',
+              values: traceResult.points.map((pt) => pt.torqueNm),
+              independentScale: true
+            }
+          ]
+        : [],
+    [traceResult]
+  );
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-white rounded-md shadow-2xl border border-gray-400 w-full max-w-4xl max-h-[92vh] flex flex-col font-sans text-xs overflow-hidden">
-        
-        {/* Header */}
-        <div className="bg-slate-900 text-white px-5 py-3.5 flex justify-between items-center border-b border-slate-700 select-none">
-          <div className="flex items-center space-x-3">
-            <div className="p-1.5 bg-sky-600 rounded text-white shadow">
-              <FileSpreadsheet size={18} />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold tracking-tight">Real Scope Trace Ingestion & Profile Analysis</h2>
-              <div className="text-[10px] text-slate-300">
-                Import Drive / Oscilloscope CSV data • Dynamic Kinematics & Torque Verification
-              </div>
-            </div>
-          </div>
-          <button onClick={onClose} className="p-1 hover:bg-slate-800 rounded text-gray-300 transition-colors">
-            <X size={18} />
-          </button>
-        </div>
-
-        {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          
-          {/* Upload and sample bar */}
-          <div className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200 rounded">
-            <div className="flex items-center space-x-3">
-              <label className="flex items-center space-x-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded font-bold cursor-pointer shadow-sm text-xs">
-                <Upload size={14} />
-                <span>Upload CSV / TSV Scope Trace</span>
-                <input type="file" accept=".csv,.txt,.tsv" onChange={handleFileUpload} className="hidden" />
-              </label>
-
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Real Scope Trace Ingestion & Profile Analysis"
+      subtitle={`Axis: ${selectedAxis?.label || 'Axis_1'} • Import Drive / Oscilloscope CSV & Verify Kinematics`}
+      icon={<FileSpreadsheet size={18} />}
+      iconBgClass="bg-sky-600 text-white"
+      maxWidthClass="max-w-4xl"
+      footer={
+        <div className="flex justify-between items-center w-full gap-2">
+          <div>
+            {traceResult && selectedAxis?.type === 'axis' && (
               <button
-                onClick={handleLoadSample}
-                className="flex items-center space-x-1 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded font-semibold text-xs"
+                type="button"
+                onClick={handleImportToAxis}
+                className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-xs shadow-xs"
               >
-                <RefreshCw size={13} />
-                <span>Load Sample Trace</span>
+                <ArrowDownToLine size={14} />
+                <span>Import Trace into "{selectedAxis.label}" Profile</span>
               </button>
-            </div>
-
-            {traceResult && (
-              <div className="text-slate-600 text-xs">
-                Loaded: <strong className="text-slate-900">{traceResult.fileName}</strong> ({traceResult.totalPoints} points, {traceResult.durationSec} s)
-              </div>
             )}
           </div>
-
-          {errorMsg && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded text-red-800 text-xs flex items-center space-x-2">
-              <AlertTriangle size={16} className="text-red-600 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {traceResult ? (
-            <>
-              {/* KPIs extracted from trace */}
-              <div className="grid grid-cols-4 gap-3">
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Peak Speed</span>
-                  <div className="text-2xl font-mono font-bold text-slate-900 mt-1">
-                    {traceResult.peakVelocityRpm} <span className="text-xs font-normal">RPM</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">
-                    RMS: {traceResult.rmsVelocityRpm} RPM (Motor limit: {ratedSpeed})
-                  </div>
-                </div>
-
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">RMS Dynamic Torque</span>
-                  <div className={`text-2xl font-mono font-bold mt-1 ${traceResult.rmsTorqueNm <= ratedTorque ? 'text-green-700' : 'text-red-700'}`}>
-                    {traceResult.rmsTorqueNm} <span className="text-xs font-normal">Nm</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">
-                    Motor Continuous Limit: {ratedTorque} Nm
-                  </div>
-                </div>
-
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Peak Accel / Decel Torque</span>
-                  <div className={`text-2xl font-mono font-bold mt-1 ${traceResult.peakTorqueNm <= peakTorque ? 'text-green-700' : 'text-red-700'}`}>
-                    {traceResult.peakTorqueNm} <span className="text-xs font-normal">Nm</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">
-                    Motor Peak Limit: {peakTorque} Nm
-                  </div>
-                </div>
-
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Peak Electrical Power</span>
-                  <div className="text-2xl font-mono font-bold text-blue-900 mt-1">
-                    {traceResult.peakPowerKw} <span className="text-xs font-normal">kW</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">
-                    Measured at motor terminals
-                  </div>
-                </div>
-              </div>
-
-              {/* Trace Waveform Plot */}
-              <div className="bg-white border border-slate-300 rounded p-4">
-                <div className="flex justify-between items-center mb-2">
-                  <div className="font-bold text-slate-800 text-xs">
-                    Oscilloscope Waveforms: Speed (RPM) and Dynamic Torque (Nm)
-                  </div>
-                  <div className="flex items-center space-x-4 text-[10px]">
-                    <span className="flex items-center"><span className="w-3 h-0.5 bg-blue-600 mr-1.5 inline-block"></span> Velocity (RPM)</span>
-                    <span className="flex items-center"><span className="w-3 h-0.5 bg-amber-600 mr-1.5 inline-block"></span> Torque (Nm)</span>
-                  </div>
-                </div>
-
-                {/* SVG Curve */}
-                <div className="h-44 w-full bg-slate-50 rounded border border-slate-200 relative overflow-hidden flex items-center justify-center">
-                  <svg className="w-full h-full p-2" viewBox="0 0 800 160" preserveAspectRatio="none">
-                    <line x1="0" y1="80" x2="800" y2="80" stroke="#cbd5e1" strokeWidth="1" strokeDasharray="3,3" />
-
-                    {/* Speed curve */}
-                    <path
-                      d={traceResult.points.reduce((acc, pt, i) => {
-                        const x = (i / (traceResult.points.length - 1)) * 800;
-                        const y = 80 - (pt.velocityRpm / Math.max(traceResult.peakVelocityRpm, 1)) * 70;
-                        return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                      }, '')}
-                      fill="none"
-                      stroke="#2563eb"
-                      strokeWidth="2"
-                    />
-
-                    {/* Torque curve */}
-                    <path
-                      d={traceResult.points.reduce((acc, pt, i) => {
-                        const x = (i / (traceResult.points.length - 1)) * 800;
-                        const y = 80 - (pt.torqueNm / Math.max(traceResult.peakTorqueNm, 1)) * 70;
-                        return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                      }, '')}
-                      fill="none"
-                      stroke="#d97706"
-                      strokeWidth="2"
-                    />
-                  </svg>
-                </div>
-                <div className="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
-                  <span>t = 0.0 s</span>
-                  <span>t = {(traceResult.durationSec / 2).toFixed(2)} s</span>
-                  <span>t = {traceResult.durationSec.toFixed(2)} s</span>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="p-8 text-center text-slate-400 border border-dashed border-slate-300 rounded space-y-2">
-              <FileSpreadsheet size={32} className="mx-auto text-slate-300" />
-              <div className="font-bold text-xs text-slate-600">No Trace Loaded Yet</div>
-              <p className="text-[11px] max-w-md mx-auto">
-                Upload a CSV export from your oscilloscope (e.g. Siemens S120 Trace, TwinCAT Scope, or Beckhoff Scope View) or click "Load Sample Trace".
-              </p>
-            </div>
-          )}
-
-        </div>
-
-        {/* Footer */}
-        <div className="bg-slate-100 border-t border-slate-300 px-5 py-3 flex justify-end">
           <button
+            type="button"
             onClick={onClose}
             className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded font-bold text-xs"
           >
             Close
           </button>
         </div>
+      }
+    >
+      {/* Upload and sample bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+        <div className="flex items-center space-x-3">
+          <label className="flex items-center space-x-1.5 px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded font-bold cursor-pointer shadow-xs text-xs">
+            <Upload size={14} />
+            <span>Upload CSV / TSV Scope Trace</span>
+            <input type="file" accept=".csv,.txt,.tsv" onChange={handleFileUpload} className="hidden" />
+          </label>
 
+          <button
+            type="button"
+            onClick={handleLoadSample}
+            className="flex items-center space-x-1 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-50 text-slate-700 dark:text-slate-200 rounded font-semibold text-xs"
+          >
+            <RefreshCw size={13} />
+            <span>Load Sample Trace</span>
+          </button>
+        </div>
+
+        {traceResult && (
+          <div className="text-slate-600 dark:text-slate-300 text-xs tabular-nums">
+            Loaded: <strong className="text-slate-900 dark:text-slate-100">{traceResult.fileName}</strong> (
+            {traceResult.totalPoints} pts, {traceResult.durationSec} s)
+          </div>
+        )}
       </div>
-    </div>
+
+      {errorMsg && (
+        <div className="p-3 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded text-rose-800 dark:text-rose-200 text-xs flex items-center space-x-2">
+          <AlertTriangle size={16} className="text-rose-600 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {traceResult ? (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">Peak Speed</span>
+              <div className="text-2xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-1">
+                {traceResult.peakVelocityRpm} <span className="text-xs font-normal">RPM</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                RMS: {traceResult.rmsVelocityRpm} RPM (Motor limit: {ratedSpeed})
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                RMS Dynamic Torque
+              </span>
+              <div
+                className={`text-2xl font-mono font-bold mt-1 ${
+                  traceResult.rmsTorqueNm <= ratedTorque ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                {traceResult.rmsTorqueNm} <span className="text-xs font-normal">Nm</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Motor Continuous Limit: {ratedTorque} Nm
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                Peak Accel / Decel Torque
+              </span>
+              <div
+                className={`text-2xl font-mono font-bold mt-1 ${
+                  traceResult.peakTorqueNm <= peakTorque ? 'text-emerald-700' : 'text-rose-700'
+                }`}
+              >
+                {traceResult.peakTorqueNm} <span className="text-xs font-normal">Nm</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Motor Peak Limit: {peakTorque} Nm
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+              <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                Peak Electrical Power
+              </span>
+              <div className="text-2xl font-mono font-bold text-sky-900 dark:text-sky-300 mt-1">
+                {traceResult.peakPowerKw} <span className="text-xs font-normal">kW</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">Measured at motor shaft</div>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-4">
+            <div className="font-bold text-slate-800 dark:text-slate-100 text-xs mb-2">
+              Oscilloscope Waveforms: Speed (RPM) & Dynamic Torque (Nm)
+            </div>
+            <InteractiveChart
+              xValues={xValues}
+              series={chartSeries}
+              xLabel="Time"
+              xUnit="s"
+              yLabel="Speed"
+              yUnit="RPM"
+              height={220}
+            />
+          </div>
+        </>
+      ) : (
+        <div className="p-8 text-center text-slate-400 border border-dashed border-slate-300 dark:border-slate-700 rounded space-y-2">
+          <FileSpreadsheet size={32} className="mx-auto text-slate-300" />
+          <div className="font-bold text-xs text-slate-600 dark:text-slate-300">No Trace Loaded Yet</div>
+          <p className="text-[11px] max-w-md mx-auto">
+            Upload a CSV export from your oscilloscope (e.g. Siemens S120 Trace, TwinCAT Scope) or click "Load Sample Trace".
+          </p>
+        </div>
+      )}
+    </ModalShell>
   );
 };

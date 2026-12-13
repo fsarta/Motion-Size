@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ChevronRight, ChevronDown, Folder, Server, Box, Disc, Activity, Plus, Trash2, Copy, ClipboardPaste, Scissors } from 'lucide-react';
+import {
+  ChevronRight, ChevronDown, Folder, Server, Box, Disc, Activity,
+  Plus, Trash2, Copy, ClipboardPaste, Scissors, PanelLeftClose, PanelLeftOpen
+} from 'lucide-react';
 import { TreeNode } from '../types';
+import { useI18n } from '../i18n/I18nContext';
 
 interface TreeItemProps {
   node: TreeNode;
@@ -12,65 +16,92 @@ interface TreeItemProps {
   onMoveNode: (draggedId: string, targetGroupId: string) => void;
 }
 
-const TreeItem: React.FC<TreeItemProps> = ({ node, level, onToggle, onSelect, selectedId, onContextMenu, onMoveNode }) => {
-  const hasChildren = node.children && node.children.length > 0;
+const TreeItem: React.FC<TreeItemProps> = ({
+  node,
+  level,
+  onToggle,
+  onSelect,
+  selectedId,
+  onContextMenu,
+  onMoveNode
+}) => {
+  const hasChildren = !!(node.children && node.children.length > 0);
   const isSelected = node.id === selectedId;
-  
-  // Drag State
   const [isDragOver, setIsDragOver] = useState(false);
 
   const getIcon = (type: string) => {
-    switch(type) {
-      case 'group': return <Server size={14} className="text-gray-600" />;
-      case 'axis': return <Box size={14} className="text-blue-900 fill-blue-900" />;
-      case 'component': return <Disc size={14} className="text-blue-600" />;
-      case 'drive': return <Activity size={14} className="text-cyan-700" />;
-      default: return <Folder size={14} />;
+    switch (type) {
+      case 'group':
+        return <Server size={14} className="text-slate-600 dark:text-slate-300" />;
+      case 'axis':
+        return <Box size={14} className="text-sky-700 dark:text-sky-400" />;
+      case 'component':
+        return <Disc size={14} className="text-blue-600" />;
+      case 'drive':
+        return <Activity size={14} className="text-cyan-700" />;
+      default:
+        return <Folder size={14} />;
     }
   };
 
   const handleDragStart = (e: React.DragEvent) => {
-      // Only Axes are draggable in this implementation to prevent mess
-      if (node.type === 'axis') {
-          e.dataTransfer.setData('application/react-dnd-axis-id', node.id);
-          e.dataTransfer.effectAllowed = 'move';
-      } else {
-          e.preventDefault();
-      }
+    if (node.type === 'axis') {
+      e.dataTransfer.setData('application/react-dnd-axis-id', node.id);
+      e.dataTransfer.effectAllowed = 'move';
+    } else {
+      e.preventDefault();
+    }
   };
 
   const handleDragOver = (e: React.DragEvent) => {
-      // Allow dropping only onto Groups
-      if (node.type === 'group') {
-         e.preventDefault(); // Necessary to allow dropping
-         e.dataTransfer.dropEffect = 'move';
-         setIsDragOver(true);
-      }
+    if (node.type === 'group') {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      setIsDragOver(true);
+    }
   };
 
-  const handleDragLeave = () => {
-      setIsDragOver(false);
-  };
+  const handleDragLeave = () => setIsDragOver(false);
 
   const handleDrop = (e: React.DragEvent) => {
-      e.preventDefault();
-      setIsDragOver(false);
-      const draggedId = e.dataTransfer.getData('application/react-dnd-axis-id');
-      if (draggedId && node.type === 'group') {
-          // Check if dropping into same group? Logic handled in App
-          onMoveNode(draggedId, node.id);
-      }
+    e.preventDefault();
+    setIsDragOver(false);
+    const draggedId = e.dataTransfer.getData('application/react-dnd-axis-id');
+    if (draggedId && node.type === 'group') {
+      onMoveNode(draggedId, node.id);
+    }
   };
 
+  const isFullyConfigured = !!(node.parameters?.motorModel && node.parameters?.driveModel);
+  const subtitle =
+    node.type === 'axis'
+      ? [
+          node.parameters?.motorModel || 'No motor',
+          node.parameters?.gearboxRatio ? `i=${node.parameters.gearboxRatio}:1` : null
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : node.type === 'group'
+        ? `${node.children?.length || 0} axes · ${node.parameters?.supplyVoltage || 400}V`
+        : null;
+
   return (
-    <div>
-      <div 
-        className={`flex items-center py-0.5 cursor-pointer border border-transparent text-sm select-none
-          ${isSelected ? 'bg-win-select border-win-border' : 'hover:bg-win-hover hover:border-win-border'}
-          ${node.id === 'root' && !isSelected ? 'bg-gray-100 font-semibold' : ''}
-          ${isDragOver ? 'outline outline-2 outline-blue-500 bg-blue-50' : ''}
-        `}
-        style={{ paddingLeft: `${level * 16 + 4}px` }}
+    <div role="treeitem" aria-selected={isSelected}>
+      <div
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onSelect(node.id);
+          }
+        }}
+        className={`flex items-center py-1.5 pr-2 cursor-pointer border-l-2 text-xs select-none transition-colors ${
+          isSelected
+            ? 'bg-sky-50 dark:bg-sky-950/60 border-l-sky-600 text-slate-900 dark:text-white font-semibold'
+            : 'border-l-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70 text-slate-700 dark:text-slate-200'
+        } ${isDragOver ? 'outline-2 outline-sky-500 bg-sky-50' : ''}`}
+        style={{ paddingLeft: `${level * 14 + 6}px` }}
         onClick={() => onSelect(node.id)}
         onContextMenu={(e) => onContextMenu(e, node)}
         draggable={node.type === 'axis'}
@@ -79,33 +110,51 @@ const TreeItem: React.FC<TreeItemProps> = ({ node, level, onToggle, onSelect, se
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <div 
-          className="w-4 h-4 flex items-center justify-center mr-1"
+        <button
+          type="button"
+          aria-label={node.expanded ? 'Collapse group' : 'Expand group'}
+          className="w-4 h-4 flex items-center justify-center mr-1 shrink-0"
           onClick={(e) => {
             e.stopPropagation();
             if (hasChildren) onToggle(node.id);
           }}
         >
-          {hasChildren && (
-            node.expanded ? <ChevronDown size={12} className="text-gray-500" /> : <ChevronRight size={12} className="text-gray-500" />
+          {hasChildren &&
+            (node.expanded ? (
+              <ChevronDown size={12} className="text-slate-500" />
+            ) : (
+              <ChevronRight size={12} className="text-slate-500" />
+            ))}
+        </button>
+
+        <div className="mr-2 shrink-0">{getIcon(node.icon)}</div>
+
+        <div className="flex-1 min-w-0">
+          <div className="truncate">{node.label}</div>
+          {subtitle && (
+            <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate font-normal font-mono">
+              {subtitle}
+            </div>
           )}
         </div>
-        <div className="mr-1.5">{getIcon(node.icon)}</div>
-        <span className="truncate flex-1">{node.label}</span>
+
         {node.type === 'axis' && (
-          <div 
-            className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${node.parameters?.motorModel ? 'bg-green-500' : 'bg-amber-400'}`}
-            title={node.parameters?.motorModel ? 'Motor configured' : 'Requires motor selection'}
+          <div
+            className={`w-2 h-2 rounded-full ml-1.5 shrink-0 ${
+              isFullyConfigured ? 'bg-emerald-500' : 'bg-amber-400'
+            }`}
+            title={isFullyConfigured ? 'Motor & Drive configured' : 'Requires Motor and Drive selection'}
           />
         )}
       </div>
+
       {node.expanded && node.children && (
-        <div>
-          {node.children.map(child => (
-            <TreeItem 
-              key={child.id} 
-              node={child} 
-              level={level + 1} 
+        <div role="group">
+          {node.children.map((child) => (
+            <TreeItem
+              key={child.id}
+              node={child}
+              level={level + 1}
               onToggle={onToggle}
               onSelect={onSelect}
               selectedId={selectedId}
@@ -134,11 +183,11 @@ interface TreeViewProps {
   clipboard: TreeNode | null;
 }
 
-export const TreeView: React.FC<TreeViewProps> = ({ 
-  data, 
-  onToggle, 
-  onSelect, 
-  selectedId, 
+export const TreeView: React.FC<TreeViewProps> = ({
+  data,
+  onToggle,
+  onSelect,
+  selectedId,
   onAddGroup,
   onAddAxis,
   onDeleteNode,
@@ -148,7 +197,10 @@ export const TreeView: React.FC<TreeViewProps> = ({
   onMoveNode,
   clipboard
 }) => {
-  const [contextMenu, setContextMenu] = useState<{ x: number, y: number, node: TreeNode | null } | null>(null);
+  const { t } = useI18n();
+  const [collapsed, setCollapsed] = useState(false);
+  const [width, setWidth] = useState(248);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; node: TreeNode | null } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -161,151 +213,217 @@ export const TreeView: React.FC<TreeViewProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const openMenuAt = (clientX: number, clientY: number, node: TreeNode | null) => {
+    const x = Math.min(clientX, Math.max(10, window.innerWidth - 150));
+    const y = Math.min(clientY, Math.max(10, window.innerHeight - 160));
+    setContextMenu({ x, y, node });
+  };
+
   const handleContextMenu = (e: React.MouseEvent, node: TreeNode) => {
     e.preventDefault();
-    // Only allow context menu on Groups and Axes
     if (node.type === 'group' || node.type === 'axis') {
-        onSelect(node.id); // Auto-select on right click
-        setContextMenu({ x: e.clientX, y: e.clientY, node });
+      onSelect(node.id);
+      openMenuAt(e.clientX, e.clientY, node);
     } else {
-        setContextMenu(null);
+      setContextMenu(null);
     }
   };
 
   const handleGlobalContextMenu = (e: React.MouseEvent) => {
-    // If clicking on empty space, allow pasting a group
     e.preventDefault();
-    setContextMenu({ x: e.clientX, y: e.clientY, node: null });
-  }
-
-  const handleDelete = () => {
-    if (contextMenu?.node) {
-      onDeleteNode(contextMenu.node.id);
-    }
-    setContextMenu(null);
+    openMenuAt(e.clientX, e.clientY, null);
   };
 
-  const handleCopy = () => {
-    if (contextMenu?.node) {
-      onCopyNode(contextMenu.node.id);
-    }
-    setContextMenu(null);
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    const onMove = (ev: MouseEvent) => {
+      setWidth(Math.min(360, Math.max(200, startW + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
-  const handleCut = () => {
-    if (contextMenu?.node) {
-      onCutNode(contextMenu.node.id);
-    }
-    setContextMenu(null);
-  }
-
-  const handlePaste = () => {
-    const targetId = contextMenu?.node ? contextMenu.node.id : null;
-    onPasteNode(targetId);
-    setContextMenu(null);
+  let totalAxes = 0;
+  let completeAxes = 0;
+  const countAxes = (nodes: TreeNode[]) => {
+    nodes.forEach((n) => {
+      if (n.type === 'axis') {
+        totalAxes++;
+        if (n.parameters?.motorModel && n.parameters?.driveModel) completeAxes++;
+      }
+      if (n.children) countAxes(n.children);
+    });
   };
+  countAxes(data);
+  const pct = totalAxes > 0 ? Math.round((completeAxes / totalAxes) * 100) : 0;
 
-  // Determine if Paste is valid
   let canPaste = false;
   if (clipboard) {
-      if (clipboard.type === 'group') {
-          // Can paste a group anywhere (it appends to root)
-          canPaste = true;
-      } else if (clipboard.type === 'axis') {
-          // Can only paste axis onto a group
-          if (contextMenu?.node?.type === 'group') {
-              canPaste = true;
-          }
-      }
+    if (clipboard.type === 'group') canPaste = true;
+    else if (clipboard.type === 'axis' && contextMenu?.node?.type === 'group') canPaste = true;
+  }
+
+  if (collapsed) {
+    return (
+      <aside className="w-9 bg-slate-100 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 flex flex-col items-center py-2 shrink-0 print:hidden">
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          title={t('tree.expand')}
+          aria-label={t('tree.expand')}
+          className="p-1.5 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
+        >
+          <PanelLeftOpen size={15} />
+        </button>
+      </aside>
+    );
   }
 
   return (
-    <div className="w-64 bg-white border-r border-gray-300 h-full flex flex-col shrink-0 relative" onContextMenu={handleGlobalContextMenu}>
-      <div className="bg-gray-600 text-white text-xs px-2 py-1 font-bold flex justify-between items-center select-none" onContextMenu={(e) => e.stopPropagation()}>
-        <span>Project Overview</span>
-        {(() => {
-          let total = 0, complete = 0;
-          const count = (nodes: any[]) => { nodes.forEach(n => { if (n.type === 'axis') { total++; if (n.parameters?.motorModel) complete++; } if (n.children) count(n.children); }); };
-          count(data);
-          const pct = total > 0 ? Math.round((complete / total) * 100) : 0;
-          return <span className={`${pct >= 100 ? 'bg-green-500' : pct > 0 ? 'bg-amber-500' : 'bg-gray-400'} text-white px-1 rounded text-[10px]`}>{pct}%</span>;
-        })()}
+    <aside
+      style={{ width }}
+      className="bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 h-full flex flex-col shrink-0 relative print:hidden"
+      onContextMenu={handleGlobalContextMenu}
+    >
+      {/* Header */}
+      <div
+        className="bg-slate-800 text-white text-xs px-2.5 py-2 font-bold flex justify-between items-center select-none"
+        onContextMenu={(e) => e.stopPropagation()}
+      >
+        <span className="truncate">{t('tree.overview')}</span>
+        <div className="flex items-center space-x-1.5 shrink-0">
+          <span
+            className={`${
+              pct >= 100 ? 'bg-emerald-600' : pct > 0 ? 'bg-amber-500' : 'bg-slate-600'
+            } text-white px-1.5 py-0.5 rounded text-[10px] font-mono`}
+          >
+            {pct}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            title={t('tree.collapse')}
+            aria-label={t('tree.collapse')}
+            className="p-0.5 rounded hover:bg-slate-700 text-slate-300 hover:text-white"
+          >
+            <PanelLeftClose size={14} />
+          </button>
+        </div>
       </div>
-      <div className="flex-1 overflow-y-auto py-1" onContextMenu={(e) => e.stopPropagation()}>
-        {data.map(node => (
-          <TreeItem 
-            key={node.id} 
-            node={node} 
-            level={0} 
-            onToggle={onToggle} 
+
+      {/* Tree */}
+      <div role="tree" className="flex-1 overflow-y-auto py-1" onContextMenu={(e) => e.stopPropagation()}>
+        {data.map((node) => (
+          <TreeItem
+            key={node.id}
+            node={node}
+            level={0}
+            onToggle={onToggle}
             onSelect={onSelect}
             selectedId={selectedId}
             onContextMenu={handleContextMenu}
             onMoveNode={onMoveNode}
           />
         ))}
-        {/* Empty area click handling for adding groups */}
-        <div className="h-full min-h-[50px]" onContextMenu={handleGlobalContextMenu}></div>
+        <div className="h-16" onContextMenu={handleGlobalContextMenu} />
       </div>
-      <div className="p-1 border-t border-gray-300 bg-gray-50 flex space-x-1" onContextMenu={(e) => e.stopPropagation()}>
-        <button 
+
+      {/* Bottom Action Bar */}
+      <div
+        className="p-1.5 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 flex space-x-1.5"
+        onContextMenu={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
           onClick={onAddAxis}
-          className="flex-1 flex items-center justify-center py-1 text-xs text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-sm font-semibold"
-          title="Add a new axis to selected or primary group"
+          className="flex-1 flex items-center justify-center py-1.5 text-xs text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 border border-sky-200 dark:border-sky-800 rounded-md font-semibold"
         >
-          <Plus size={12} className="mr-1" /> Add Axis
+          <Plus size={12} className="mr-1" /> {t('tree.addAxis')}
         </button>
-        <button 
+        <button
+          type="button"
           onClick={onAddGroup}
-          className="flex-1 flex items-center justify-center py-1 text-xs text-gray-700 hover:bg-gray-200 border border-gray-300 bg-white rounded-sm"
-          title="Add a new power group"
+          className="flex-1 flex items-center justify-center py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 rounded-md font-medium"
         >
-          <Plus size={12} className="mr-1" /> Add Group
+          <Plus size={12} className="mr-1" /> {t('tree.addGroup')}
         </button>
       </div>
 
+      {/* Resize drag handle */}
+      <div
+        onMouseDown={startResize}
+        className="absolute top-0 right-0 bottom-0 w-1 cursor-col-resize hover:bg-sky-400/50 transition-colors"
+        title="Drag to resize sidebar"
+      />
+
       {/* Context Menu */}
       {contextMenu && (
-        <div 
+        <div
           ref={menuRef}
-          className="fixed z-50 bg-white border border-gray-400 shadow-lg py-1 rounded-sm min-w-[120px]"
+          role="menu"
+          className="fixed z-50 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 shadow-xl py-1 rounded-md min-w-[130px]"
           style={{ top: contextMenu.y, left: contextMenu.x }}
         >
-           {contextMenu.node && (
-               <>
-                <div 
-                    className="px-3 py-1 text-xs text-gray-700 hover:bg-blue-100 hover:text-blue-700 cursor-pointer flex items-center"
-                    onClick={handleCut}
-                >
-                    <Scissors size={12} className="mr-2"/> Cut
-                </div>
-                <div 
-                    className="px-3 py-1 text-xs text-gray-700 hover:bg-blue-100 hover:text-blue-700 cursor-pointer flex items-center"
-                    onClick={handleCopy}
-                >
-                    <Copy size={12} className="mr-2"/> Copy
-                </div>
-                <div className="h-px bg-gray-200 my-1"></div>
-                <div 
-                    className="px-3 py-1 text-xs text-red-700 hover:bg-red-50 cursor-pointer flex items-center"
-                    onClick={handleDelete}
-                >
-                    <Trash2 size={12} className="mr-2"/> Delete
-                </div>
-                <div className="h-px bg-gray-200 my-1"></div>
-               </>
-           )}
-           
-           <div 
-                className={`px-3 py-1 text-xs flex items-center
-                    ${canPaste ? 'text-gray-700 hover:bg-blue-100 cursor-pointer' : 'text-gray-400 cursor-default'}
-                `}
-                onClick={canPaste ? handlePaste : undefined}
-           >
-                <ClipboardPaste size={12} className="mr-2"/> Paste
-           </div>
+          {contextMenu.node && (
+            <>
+              <button
+                type="button"
+                className="w-full text-left px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 flex items-center"
+                onClick={() => {
+                  onCutNode(contextMenu.node!.id);
+                  setContextMenu(null);
+                }}
+              >
+                <Scissors size={12} className="mr-2" /> {t('tree.cut')}
+              </button>
+              <button
+                type="button"
+                className="w-full text-left px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 flex items-center"
+                onClick={() => {
+                  onCopyNode(contextMenu.node!.id);
+                  setContextMenu(null);
+                }}
+              >
+                <Copy size={12} className="mr-2" /> {t('tree.copy')}
+              </button>
+              <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
+              <button
+                type="button"
+                className="w-full text-left px-3 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 flex items-center"
+                onClick={() => {
+                  onDeleteNode(contextMenu.node!.id);
+                  setContextMenu(null);
+                }}
+              >
+                <Trash2 size={12} className="mr-2" /> {t('tree.delete')}
+              </button>
+              <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />
+            </>
+          )}
+          <button
+            type="button"
+            disabled={!canPaste}
+            className={`w-full text-left px-3 py-1.5 text-xs flex items-center ${
+              canPaste
+                ? 'text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800'
+                : 'text-slate-400 cursor-not-allowed'
+            }`}
+            onClick={() => {
+              if (!canPaste) return;
+              onPasteNode(contextMenu.node ? contextMenu.node.id : null);
+              setContextMenu(null);
+            }}
+          >
+            <ClipboardPaste size={12} className="mr-2" /> {t('tree.paste')}
+          </button>
         </div>
       )}
-    </div>
+    </aside>
   );
 };

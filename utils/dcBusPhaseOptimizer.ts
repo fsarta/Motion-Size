@@ -58,22 +58,35 @@ export function optimizeDcBusKinematicPhases(
     };
   }
 
+  const safeCycle = Math.max(0.1, cycleTimeSec);
   const numSamples = 120;
-  const dt = cycleTimeSec / numSamples;
+  const dt = safeCycle / numSamples;
   const timeGridSec: number[] = [];
   for (let i = 0; i < numSamples; i++) {
     timeGridSec.push(parseFloat((i * dt).toFixed(3)));
   }
 
-  // Interpolate single axis power at time t modulo cycle
+  // Interpolate single axis power at time t modulo cycle using actual timeSec timestamps
   const getAxisPower = (profile: AxisPowerProfile, tSec: number, shiftSec: number = 0) => {
-    const tMod = ((tSec - shiftSec) % cycleTimeSec + cycleTimeSec) % cycleTimeSec;
-    if (profile.timeSec.length === 0) return 0;
-
-    // Linear search or binary search
-    const idx = Math.floor((tMod / cycleTimeSec) * profile.powerKw.length);
-    const safeIdx = Math.min(Math.max(0, idx), profile.powerKw.length - 1);
-    return profile.powerKw[safeIdx];
+    const pw = profile.powerKw;
+    if (!pw || pw.length === 0) return 0;
+    const tp = profile.timeSec;
+    const tMod = ((tSec - shiftSec) % safeCycle + safeCycle) % safeCycle;
+    if (!tp || tp.length !== pw.length || tp.length < 2) {
+      const idx = Math.floor((tMod / safeCycle) * pw.length);
+      return pw[Math.min(Math.max(0, idx), pw.length - 1)] || 0;
+    }
+    const span = tp[tp.length - 1] - tp[0];
+    if (span <= 0) return pw[0] || 0;
+    const tQuery = tp[0] + (tMod % span);
+    for (let i = 0; i < tp.length - 1; i++) {
+      if (tQuery >= tp[i] && tQuery <= tp[i + 1]) {
+        const seg = tp[i + 1] - tp[i];
+        const alpha = seg > 0 ? (tQuery - tp[i]) / seg : 0;
+        return pw[i] + alpha * (pw[i + 1] - pw[i]);
+      }
+    }
+    return pw[pw.length - 1] || 0;
   };
 
   // 1. Unaligned Baseline (shift = 0 for all axes)
@@ -89,21 +102,21 @@ export function optimizeDcBusKinematicPhases(
   const unalignedPeakInfeedKw = Math.max(0.1, ...unalignedTotalPowerKw);
 
   // 2. Global Phase Optimization (Axis 1 fixed at 0, search best shifts for axes 2..n)
+  // Objective: minimize peak infeed power while also penalizing wasted net regenerative energy
   const bestShiftsSec: number[] = profiles.map(() => 0);
 
   if (profiles.length > 1) {
-    // Phase search steps (e.g. 24 candidate angles 0..360 deg)
     const numSteps = 24;
     for (let axisIdx = 1; axisIdx < profiles.length; axisIdx++) {
-      let lowestPeak = Infinity;
+      let bestCost = Infinity;
       let optimalShift = 0;
 
       for (let s = 0; s < numSteps; s++) {
-        const candidateShift = (s / numSteps) * cycleTimeSec;
+        const candidateShift = (s / numSteps) * safeCycle;
         bestShiftsSec[axisIdx] = candidateShift;
 
-        // Calculate candidate peak
         let maxPeak = -Infinity;
+        let wastedRegenKw = 0;
         for (let i = 0; i < numSamples; i++) {
           const t = timeGridSec[i];
           let pSum = 0;
@@ -111,10 +124,12 @@ export function optimizeDcBusKinematicPhases(
             pSum += getAxisPower(profiles[k], t, bestShiftsSec[k]);
           }
           if (pSum > maxPeak) maxPeak = pSum;
+          if (pSum < 0) wastedRegenKw += -pSum;
         }
+        const cost = maxPeak + 0.15 * (wastedRegenKw / numSamples);
 
-        if (maxPeak < lowestPeak) {
-          lowestPeak = maxPeak;
+        if (cost < bestCost) {
+          bestCost = cost;
           optimalShift = candidateShift;
         }
       }
@@ -143,7 +158,7 @@ export function optimizeDcBusKinematicPhases(
   const unalignedRegenJoules = unalignedTotalPowerKw.reduce((acc, p) => acc + Math.max(0, -p) * 1000 * dt, 0);
   const alignedRegenJoules = alignedTotalPowerKw.reduce((acc, p) => acc + Math.max(0, -p) * 1000 * dt, 0);
 
-  const cyclesPerYear = (operatingHoursPerYear * 3600) / cycleTimeSec;
+  const cyclesPerYear = (operatingHoursPerYear * 3600) / safeCycle;
   const unalignedRegenDissipatedKwhPerYear = Math.round((unalignedRegenJoules * cyclesPerYear) / 3.6e6);
   const alignedRegenDissipatedKwhPerYear = Math.round((alignedRegenJoules * cyclesPerYear) / 3.6e6);
   const energySavedKwhPerYear = Math.max(0, unalignedRegenDissipatedKwhPerYear - alignedRegenDissipatedKwhPerYear);
@@ -151,7 +166,7 @@ export function optimizeDcBusKinematicPhases(
 
   const optimizedPhases: OptimizedPhaseResult[] = profiles.map((p, idx) => {
     const shiftSec = bestShiftsSec[idx];
-    const shiftDeg = Math.round((shiftSec / cycleTimeSec) * 360);
+    const shiftDeg = Math.round((shiftSec / safeCycle) * 360);
     return {
       axisId: p.axisId,
       axisName: p.axisName,
@@ -161,7 +176,7 @@ export function optimizeDcBusKinematicPhases(
   });
 
   return {
-    cycleTimeSec,
+    cycleTimeSec: safeCycle,
     unalignedPeakInfeedKw: parseFloat(unalignedPeakInfeedKw.toFixed(2)),
     alignedPeakInfeedKw: parseFloat(alignedPeakInfeedKw.toFixed(2)),
     peakPowerReductionPercent,

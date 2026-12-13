@@ -1,7 +1,11 @@
 import React, { useState, useMemo } from 'react';
-import { X, BatteryCharging, Zap, Leaf, DollarSign, Download, ArrowRight, ShieldCheck, AlertCircle } from 'lucide-react';
+import { BatteryCharging, Zap, Leaf, DollarSign, ShieldCheck } from 'lucide-react';
 import { TreeNode } from '../../types';
 import { calculateSharedDcBusEnergy } from '../../utils/physics';
+import { evaluatePowerGroupBus } from '../../utils/motionSimulation';
+import { useProjectStore } from '../../store/useProjectStore';
+import { ModalShell } from '../ui/ModalShell';
+import { InteractiveChart } from '../ui/InteractiveChart';
 
 interface SharedDcBusModalProps {
   isOpen: boolean;
@@ -9,51 +13,51 @@ interface SharedDcBusModalProps {
   data: TreeNode[];
 }
 
+function findFirstGroup(nodes: TreeNode[]): TreeNode | undefined {
+  for (const n of nodes) {
+    if (n.type === 'group') return n;
+    if (n.children) {
+      const hit = findFirstGroup(n.children);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
 export const SharedDcBusModal: React.FC<SharedDcBusModalProps> = ({ isOpen, onClose, data }) => {
-  const [busVoltage, setBusVoltage] = useState<number>(540);
-  const [chopperVoltage, setChopperVoltage] = useState<number>(680);
+  const { camTables } = useProjectStore();
+  const groupNode = useMemo(() => findFirstGroup(data), [data]);
+
+  const [busVoltage, setBusVoltage] = useState<number>(
+    Number(groupNode?.parameters?.nominalBusVoltage) || 540
+  );
+  const [chopperVoltage, setChopperVoltage] = useState<number>(
+    Math.round((Number(groupNode?.parameters?.nominalBusVoltage) || 540) * 1.25)
+  );
   const [hoursPerYear, setHoursPerYear] = useState<number>(4000);
   const [energyRateEur, setEnergyRateEur] = useState<number>(0.22);
 
-  // Extract axes and build power curves
-  const axes: TreeNode[] = [];
-  const traverse = (nodes: TreeNode[]) => {
-    for (const node of nodes) {
-      if (node.type === 'axis') axes.push(node);
-      if (node.children) traverse(node.children);
+  const busEval = useMemo(() => {
+    if (!groupNode) {
+      return { axes: [], evaluations: [], cycleTimeSec: 4 };
     }
-  };
-  traverse(data);
+    return evaluatePowerGroupBus(groupNode, data, camTables);
+  }, [groupNode, data, camTables]);
 
-  const cycleTime = 5.0;
+  const axes = busEval.axes;
+  const cycleTime = Math.max(0.5, Number(groupNode?.parameters?.cycleTime || busEval.cycleTimeSec || 4));
+  const installedCapUf = axes.reduce(
+    (sum, a) => sum + (Number(a.parameters?.driveInternalBusCapacitance) || 1100),
+    0
+  );
 
-  // Synthesize realistic phase-shifted power curves for all axes
   const axisPowerCurves = useMemo(() => {
-    return axes.map((axis, idx) => {
-      const p = axis.parameters || {};
-      const peakT = parseFloat(String(p.peakTorque || 10));
-      const ratedSpeed = parseFloat(String(p.ratedSpeed || 3000));
-      const peakPower = (peakT * (ratedSpeed * Math.PI / 30)) * 0.7; // ~ Watts
-
-      const points: number[] = [];
-      const numSteps = 50;
-      const phaseShift = (idx * 0.35) % 1.0;
-
-      for (let s = 0; s < numSteps; s++) {
-        const phi = (s / numSteps + phaseShift) * 2 * Math.PI;
-        // Motoring in first half, regenerative braking in second half
-        const sinVal = Math.sin(phi);
-        const powerW = sinVal > 0 ? sinVal * peakPower : sinVal * peakPower * 0.85;
-        points.push(powerW);
-      }
-
-      return {
-        axisName: axis.label || `Axis ${idx + 1}`,
-        timePoints: Array.from({ length: numSteps }, (_, i) => (i / numSteps) * cycleTime),
-        powerWatts: points
-      };
-    });
-  }, [axes]);
+    return busEval.evaluations.map((ev) => ({
+      axisName: ev.axisLabel,
+      timePoints: ev.electricalPower.timePoints,
+      powerWatts: ev.electricalPower.powerWatts
+    }));
+  }, [busEval.evaluations]);
 
   const busResult = useMemo(() => {
     return calculateSharedDcBusEnergy(
@@ -62,233 +66,245 @@ export const SharedDcBusModal: React.FC<SharedDcBusModalProps> = ({ isOpen, onCl
       busVoltage,
       chopperVoltage,
       hoursPerYear,
-      energyRateEur
+      energyRateEur,
+      installedCapUf
     );
-  }, [axisPowerCurves, cycleTime, busVoltage, chopperVoltage, hoursPerYear, energyRateEur]);
+  }, [axisPowerCurves, cycleTime, busVoltage, chopperVoltage, hoursPerYear, energyRateEur, installedCapUf]);
 
-  if (!isOpen) return null;
+  const xValues = useMemo(() => busResult.timeSeries.map((pt) => pt.timeSec), [busResult.timeSeries]);
+  const chartSeries = useMemo(
+    () => [
+      {
+        id: 'motoring',
+        label: 'Motoring Power',
+        color: '#2563eb',
+        unit: 'kW',
+        values: busResult.timeSeries.map((pt) => pt.motoringPowerKw)
+      },
+      {
+        id: 'regen',
+        label: 'Regenerative Power',
+        color: '#f59e0b',
+        unit: 'kW',
+        values: busResult.timeSeries.map((pt) => -pt.regenerativePowerKw)
+      },
+      {
+        id: 'net',
+        label: 'Net DC Bus Draw',
+        color: '#059669',
+        unit: 'kW',
+        values: busResult.timeSeries.map((pt) => pt.netBusPowerKw),
+        strokeWidth: 2.5
+      }
+    ],
+    [busResult.timeSeries]
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-white rounded-md shadow-2xl border border-gray-400 w-full max-w-5xl max-h-[92vh] flex flex-col font-sans text-xs overflow-hidden">
-        
-        {/* Header */}
-        <div className="bg-slate-900 text-white px-5 py-3.5 flex justify-between items-center border-b border-slate-700 select-none">
-          <div className="flex items-center space-x-3">
-            <div className="p-1.5 bg-emerald-600 rounded text-white shadow">
-              <BatteryCharging size={18} />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold tracking-tight">Shared DC Bus Multi-Axis Energy & Capacitor Sizer</h2>
-              <div className="text-[10px] text-slate-300">
-                Active Energy Sharing & Regeneration Balance for {axes.length} Axes • Green Motion Assessment
-              </div>
-            </div>
-          </div>
-          <button onClick={onClose} className="p-1 hover:bg-slate-800 rounded text-gray-300 transition-colors">
-            <X size={18} />
-          </button>
-        </div>
-
-        {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          
-          {/* Top KPI Cards */}
-          <div className="grid grid-cols-4 gap-3">
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-emerald-800 uppercase">Direct Energy Sharing</span>
-                <Zap size={15} className="text-emerald-600" />
-              </div>
-              <div className="text-2xl font-mono font-bold text-emerald-950 mt-1">
-                {busResult.directExchangePercent}%
-              </div>
-              <div className="text-[10px] text-emerald-700 mt-0.5">
-                {busResult.sharedReusedEnergyKj} kJ shared per cycle
-              </div>
-            </div>
-
-            <div className="p-3 bg-blue-50 border border-blue-200 rounded">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-blue-800 uppercase">Capacitor Module Required</span>
-                <BatteryCharging size={15} className="text-blue-600" />
-              </div>
-              <div className="text-2xl font-mono font-bold text-blue-950 mt-1">
-                {busResult.requiredCapacitorModuleUf.toLocaleString()} <span className="text-xs font-normal">µF</span>
-              </div>
-              <div className="text-[10px] text-blue-700 mt-0.5">
-                Prevents brake resistor tripping
-              </div>
-            </div>
-
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-amber-800 uppercase">Annual Cost Savings</span>
-                <DollarSign size={15} className="text-amber-600" />
-              </div>
-              <div className="text-2xl font-mono font-bold text-amber-950 mt-1">
-                € {busResult.annualCostSavedEur.toLocaleString()}
-              </div>
-              <div className="text-[10px] text-amber-700 mt-0.5">
-                {busResult.annualEnergySavedKwh.toLocaleString()} kWh/yr saved
-              </div>
-            </div>
-
-            <div className="p-3 bg-teal-50 border border-teal-200 rounded">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-teal-800 uppercase">CO₂ Footprint Avoided</span>
-                <Leaf size={15} className="text-teal-600" />
-              </div>
-              <div className="text-2xl font-mono font-bold text-teal-950 mt-1">
-                {busResult.annualCo2AvoidedKg.toLocaleString()} <span className="text-xs font-normal">kg CO₂/yr</span>
-              </div>
-              <div className="text-[10px] text-teal-700 mt-0.5">
-                Green Motion environmental credit
-              </div>
-            </div>
-          </div>
-
-          {/* Interactive Parameters Bar */}
-          <div className="bg-slate-50 border border-slate-200 p-3 rounded grid grid-cols-4 gap-4 items-center">
-            <div>
-              <label className="text-[10px] font-bold text-slate-500 uppercase block">Nominal DC Bus (V)</label>
-              <input
-                type="number"
-                value={busVoltage}
-                onChange={e => setBusVoltage(Number(e.target.value))}
-                className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-[10px] font-bold text-slate-500 uppercase block">Braking Chopper Level (V)</label>
-              <input
-                type="number"
-                value={chopperVoltage}
-                onChange={e => setChopperVoltage(Number(e.target.value))}
-                className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-[10px] font-bold text-slate-500 uppercase block">Operating Hours / Year</label>
-              <input
-                type="number"
-                value={hoursPerYear}
-                onChange={e => setHoursPerYear(Number(e.target.value))}
-                className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-[10px] font-bold text-slate-500 uppercase block">Energy Tariff (€/kWh)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={energyRateEur}
-                onChange={e => setEnergyRateEur(Number(e.target.value))}
-                className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-              />
-            </div>
-          </div>
-
-          {/* Aggregate Power Plot (SVG) */}
-          <div className="bg-white border border-slate-300 rounded p-4">
-            <div className="flex justify-between items-center mb-2">
-              <div className="font-bold text-slate-800 text-xs">
-                Multi-Axis Power Profile & Net DC Bus Balance
-              </div>
-              <div className="flex items-center space-x-4 text-[10px]">
-                <span className="flex items-center"><span className="w-3 h-0.5 bg-blue-500 mr-1.5 inline-block"></span> Motoring Power (kW)</span>
-                <span className="flex items-center"><span className="w-3 h-0.5 bg-amber-500 mr-1.5 inline-block"></span> Regenerative Power (kW)</span>
-                <span className="flex items-center"><span className="w-3 h-1 bg-emerald-600 mr-1.5 inline-block"></span> Net Bus Draw (kW)</span>
-              </div>
-            </div>
-
-            {/* SVG Chart */}
-            <div className="h-44 w-full bg-slate-50 rounded border border-slate-200 relative overflow-hidden flex items-center justify-center">
-              <svg className="w-full h-full p-2" viewBox="0 0 800 160" preserveAspectRatio="none">
-                {/* Zero line */}
-                <line x1="0" y1="80" x2="800" y2="80" stroke="#cbd5e1" strokeWidth="1" strokeDasharray="3,3" />
-
-                {/* Motoring curve (blue) */}
-                <path
-                  d={busResult.timeSeries.reduce((acc, pt, i) => {
-                    const x = (i / (busResult.timeSeries.length - 1)) * 800;
-                    const y = 80 - (pt.motoringPowerKw * 8);
-                    return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                  }, '')}
-                  fill="none"
-                  stroke="#3b82f6"
-                  strokeWidth="2"
-                />
-
-                {/* Regenerative curve (amber) */}
-                <path
-                  d={busResult.timeSeries.reduce((acc, pt, i) => {
-                    const x = (i / (busResult.timeSeries.length - 1)) * 800;
-                    const y = 80 + (pt.regenerativePowerKw * 8);
-                    return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                  }, '')}
-                  fill="none"
-                  stroke="#f59e0b"
-                  strokeWidth="2"
-                />
-
-                {/* Net Bus Power curve (emerald) */}
-                <path
-                  d={busResult.timeSeries.reduce((acc, pt, i) => {
-                    const x = (i / (busResult.timeSeries.length - 1)) * 800;
-                    const y = 80 - (pt.netBusPowerKw * 8);
-                    return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                  }, '')}
-                  fill="none"
-                  stroke="#059669"
-                  strokeWidth="2.5"
-                />
-              </svg>
-            </div>
-            <div className="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
-              <span>t = 0.0 s</span>
-              <span>t = {(cycleTime / 2).toFixed(1)} s</span>
-              <span>t = {cycleTime.toFixed(1)} s</span>
-            </div>
-          </div>
-
-          {/* Axes Contribution Breakdown */}
-          <div className="bg-slate-50 border border-slate-200 rounded p-3">
-            <div className="font-bold text-slate-800 text-xs mb-2">Connected Servo Axes on Shared DC Bus</div>
-            <div className="grid grid-cols-3 gap-2">
-              {axes.map(axis => (
-                <div key={axis.id} className="bg-white border border-slate-200 rounded p-2 flex justify-between items-center text-[11px]">
-                  <div>
-                    <div className="font-bold text-slate-800">{axis.label}</div>
-                    <div className="text-[10px] text-slate-500 font-mono">
-                      {axis.parameters?.motorModel || 'Servo Motor'}
-                    </div>
-                  </div>
-                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded font-bold text-[10px]">
-                    DC Shared
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-        </div>
-
-        {/* Footer */}
-        <div className="bg-slate-100 border-t border-slate-300 px-5 py-3 flex justify-between items-center">
-          <div className="text-slate-600 text-xs flex items-center">
-            <ShieldCheck size={16} className="text-emerald-600 mr-2" />
-            {busResult.summaryMessage}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Shared DC Bus Multi-Axis Energy & Capacitor Sizer"
+      subtitle={`Active Energy Sharing & Regeneration Balance for ${axes.length} Axes • Green Motion Assessment`}
+      icon={<BatteryCharging size={18} />}
+      iconBgClass="bg-emerald-600 text-white"
+      maxWidthClass="max-w-5xl"
+      footer={
+        <div className="flex justify-between items-center w-full gap-3">
+          <div className="text-slate-600 dark:text-slate-300 text-xs flex items-center min-w-0">
+            <ShieldCheck size={16} className="text-emerald-600 mr-2 shrink-0" />
+            <span className="truncate">{busResult.summaryMessage}</span>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded font-bold text-xs"
+            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded font-bold text-xs shrink-0"
           >
             Done
           </button>
         </div>
+      }
+    >
+      {/* Top KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">
+              Direct Energy Sharing
+            </span>
+            <Zap size={15} className="text-emerald-600" />
+          </div>
+          <div className="text-2xl font-mono font-bold text-emerald-950 dark:text-emerald-100 mt-1 tabular-nums">
+            {busResult.directExchangePercent}%
+          </div>
+          <div className="text-[10px] text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
+            {busResult.sharedReusedEnergyKj} kJ shared per cycle
+          </div>
+        </div>
 
+        <div className="p-3 bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold text-sky-800 dark:text-sky-300 uppercase">
+              Extra Capacitor Module
+            </span>
+            <BatteryCharging size={15} className="text-sky-600" />
+          </div>
+          <div className="text-2xl font-mono font-bold text-sky-950 dark:text-sky-100 mt-1 tabular-nums">
+            {busResult.requiredCapacitorModuleUf.toLocaleString()}{' '}
+            <span className="text-xs font-normal">µF</span>
+          </div>
+          <div className="text-[10px] text-sky-700 dark:text-sky-400 mt-0.5 tabular-nums">
+            Installed drive bank: {installedCapUf.toLocaleString()} µF
+          </div>
+        </div>
+
+        <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 uppercase">
+              Annual Cost Savings
+            </span>
+            <DollarSign size={15} className="text-amber-600" />
+          </div>
+          <div className="text-2xl font-mono font-bold text-amber-950 dark:text-amber-100 mt-1 tabular-nums">
+            € {busResult.annualCostSavedEur.toLocaleString()}
+          </div>
+          <div className="text-[10px] text-amber-700 dark:text-amber-400 mt-0.5 tabular-nums">
+            {busResult.annualEnergySavedKwh.toLocaleString()} kWh/yr saved
+          </div>
+        </div>
+
+        <div className="p-3 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 rounded">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold text-teal-800 dark:text-teal-300 uppercase">
+              CO₂ Footprint Avoided
+            </span>
+            <Leaf size={15} className="text-teal-600" />
+          </div>
+          <div className="text-2xl font-mono font-bold text-teal-950 dark:text-teal-100 mt-1 tabular-nums">
+            {busResult.annualCo2AvoidedKg.toLocaleString()}{' '}
+            <span className="text-xs font-normal">kg/yr</span>
+          </div>
+          <div className="text-[10px] text-teal-700 dark:text-teal-400 mt-0.5">
+            Green Motion environmental credit
+          </div>
+        </div>
       </div>
-    </div>
+
+      {/* Braking Resistor Single-Pulse Overload Card */}
+      <div
+        className={`p-3 rounded border text-xs flex flex-wrap items-center justify-between gap-2 ${
+          busResult.isPulseThermalSafe
+            ? 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+            : 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+        }`}
+      >
+        <div>
+          <span className="font-bold block">Braking Resistor Single-Pulse Overload Check (E_pulse)</span>
+          <span className="text-[11px] opacity-80 font-mono tabular-nums">
+            Max Surplus Pulse: {busResult.peakPulseEnergyJoules} J • Resistor Pulse Capacity: {busResult.resistorPulseCapacityJoules} J • Continuous: {busResult.continuousBrakingPowerW} W
+          </span>
+        </div>
+        <span
+          className={`px-2.5 py-1 rounded font-bold text-[10px] font-mono ${
+            busResult.isPulseThermalSafe
+              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+              : 'bg-rose-200 dark:bg-rose-900 text-rose-900 dark:text-rose-100'
+          }`}
+        >
+          {busResult.pulseThermalUtilizationPercent}% PULSE LOAD • {busResult.isPulseThermalSafe ? 'SAFE' : 'OVERLOAD'}
+        </span>
+      </div>
+
+      {/* Interactive Parameters Bar */}
+      <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 rounded grid grid-cols-2 lg:grid-cols-4 gap-4 items-center">
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block mb-1">
+            Nominal DC Bus (V)
+          </label>
+          <input
+            type="number"
+            value={busVoltage}
+            onChange={(e) => setBusVoltage(Number(e.target.value))}
+            className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block mb-1">
+            Braking Chopper Level (V)
+          </label>
+          <input
+            type="number"
+            value={chopperVoltage}
+            onChange={(e) => setChopperVoltage(Number(e.target.value))}
+            className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block mb-1">
+            Operating Hours / Year
+          </label>
+          <input
+            type="number"
+            value={hoursPerYear}
+            onChange={(e) => setHoursPerYear(Number(e.target.value))}
+            className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase block mb-1">
+            Energy Tariff (€/kWh)
+          </label>
+          <input
+            type="number"
+            step="0.01"
+            value={energyRateEur}
+            onChange={(e) => setEnergyRateEur(Number(e.target.value))}
+            className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+          />
+        </div>
+      </div>
+
+      {/* Aggregate Power Plot */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-4">
+        <div className="font-bold text-slate-800 dark:text-slate-100 text-xs mb-2">
+          Multi-Axis Power Profile & Net DC Bus Balance (Peak Motoring {busResult.peakMotoringPowerKw} kW | Peak Regen{' '}
+          {busResult.peakRegenerativePowerKw} kW)
+        </div>
+        <InteractiveChart
+          xValues={xValues}
+          series={chartSeries}
+          xLabel="Cycle Time"
+          xUnit="s"
+          yLabel="Power"
+          yUnit="kW"
+          height={220}
+        />
+      </div>
+
+      {/* Axes Contribution Breakdown */}
+      <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded p-3">
+        <div className="font-bold text-slate-800 dark:text-slate-100 text-xs mb-2">
+          Connected Servo Axes on Shared DC Bus
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          {axes.map((axis) => (
+            <div
+              key={axis.id}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-2 flex justify-between items-center text-[11px]"
+            >
+              <div className="min-w-0 pr-2">
+                <div className="font-bold text-slate-800 dark:text-slate-100 truncate">{axis.label}</div>
+                <div className="text-[10px] text-slate-500 font-mono truncate">
+                  {axis.parameters?.motorModel || 'Servo Motor'}
+                </div>
+              </div>
+              <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 rounded font-bold text-[10px] shrink-0">
+                DC Shared
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </ModalShell>
   );
 };

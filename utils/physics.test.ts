@@ -7,7 +7,6 @@ import {
   getDetailedThermalDerating,
   calculateOptimalGearboxRatio,
   calculateMaxStop,
-  calculateRegenEnergyAndResistor,
   solveScaraIK,
   calculateEquivalentBearingLife,
   calculateTwoMassResonance,
@@ -22,13 +21,20 @@ import {
   calculateFunctionalSafetyLimits,
   calculateHoldingBrakeVerification,
   calculatePwmAndCableEffects,
-  calculateMotorLifeCycleCost
+  calculateMotorLifeCycleCost,
+  calculateVoltageSpeedEnvelope,
+  calculateDriveCurrentVerification,
+  calculateRegenEnergyAndResistor
 } from './physics';
+import { getDefaultUnitForSystem, getUnitsForType } from './unitConversion';
 import { simulateFlyingShearProfile, simulateRotaryKnifeProfile } from './motionSynchronism';
 import { MotionLaws, generate7SegmentSCurve } from './motionLaws';
 import { simulateMotion } from '../engines/motionWorker';
+import { evaluateAxisMotionProfile } from './motionSimulation';
+import { generatePlcMotionCode } from './plcExport';
 import { exportCustomCatalog, importCustomCatalog } from '../catalogData';
-import { exportCamTableToDXF, exportMotionProfileToCSV } from './exportUtils';
+import { exportCamTableToDXF, exportMotionProfileToCSV, exportProjectToCSV } from './exportUtils';
+import { TreeNode } from '../types';
 
 describe('Physics Utilities', () => {
   it('calculates solid cylinder inertia correctly', () => {
@@ -212,8 +218,8 @@ describe('Physics Utilities', () => {
   });
 
   it('calculates shared DC bus multi-axis power and capacitor sizing', () => {
-    const axisA = { axisName: 'Axis 1', timePoints: [0, 1, 2], powerWatts: [1500, 2000, -800] };
-    const axisB = { axisName: 'Axis 2', timePoints: [0, 1, 2], powerWatts: [-600, 1200, 1500] };
+    const axisA = { axisName: 'Axis 1', timePoints: [0, 1, 2], powerWatts: [1500, 2000, -1800] };
+    const axisB = { axisName: 'Axis 2', timePoints: [0, 1, 2], powerWatts: [-600, 1200, -900] };
     const busRes = calculateSharedDcBusEnergy([axisA, axisB], 2.0);
 
     expect(busRes.totalMotoringEnergyKj).toBeGreaterThan(0);
@@ -390,11 +396,184 @@ describe('Physics Utilities', () => {
     expect(dxf).toContain('EOF');
 
     const csv = exportMotionProfileToCSV([
-      { t: 0, pos: 0, vel: 0, acc: 0, jerk: 0, torque: 0 },
-      { t: 0.1, pos: 5, vel: 50, acc: 500, jerk: 5000, torque: 3.2 }
+      { t: 0, masterPos: 0, pos: 0, vel: 0, acc: 0, jerk: 0, torque: 0 },
+      { t: 0.1, masterPos: 3.6, pos: 5, vel: 50, acc: 500, jerk: 5000, torque: 3.2 }
     ], 'Axis_Test');
     expect(csv).toContain('Time (s)');
     expect(csv).toContain('Position');
     expect(csv).toContain('Motor Torque (Nm)');
+  });
+
+  it('evaluates centralized axis motion profiles with 4-quadrant efficiency and rotary/linear scaling', () => {
+    const rotaryNode: TreeNode = {
+      id: 'ax-rot',
+      label: 'RotaryAxis',
+      icon: 'axis',
+      type: 'axis',
+      parameters: {
+        axisUsage: 'Rotary',
+        mechanismType: 'Rotary Table',
+        massLoad: 15,
+        tableDiameter: 200,
+        gearboxRatio: 10,
+        gearboxEfficiency: 90,
+        ratedTorque: 5,
+        peakTorque: 15,
+        ratedSpeed: 3000,
+        peakSpeed: 5000,
+        motorInertia: 1.5,
+        motorRatedCurrent: 4,
+        motionProfileData: JSON.stringify([
+          { id: '1', type: 'S-Curve', duration: 0.5, distance: 180, velocity: 0, accel: 0, decel: 0, jerk: 0, payload: 0, calcTarget: 'distance' },
+          { id: '2', type: 'Dwell/Traverse', duration: 0.5, distance: 0, velocity: 0, accel: 0, decel: 0, jerk: 0, payload: 0, calcTarget: 'duration' }
+        ])
+      }
+    };
+
+    const evalRot = evaluateAxisMotionProfile(rotaryNode, [rotaryNode], []);
+    expect(evalRot.cycleTimeSec).toBeCloseTo(1.0, 2);
+    expect(evalRot.metrics.peakSpeed).toBeGreaterThan(100);
+    expect(evalRot.metrics.rmsTorque).toBeGreaterThan(0);
+    expect(evalRot.rmsCurrentA).toBeGreaterThan(0);
+
+    // 4-quadrant efficiency: regenerating load torque is attenuated by efficiency (< 1)
+    const regenIdeal = simulateMotion(
+      [{ id: '1', type: 'Dwell/Traverse', duration: 1, distance: 100, velocity: 100, accel: 0, decel: 0, jerk: 0, payload: 0, calcTarget: 'velocity' }],
+      0.005, 'Time Based', 5, null, 0, 1.0, -4.0, undefined, 'Linear', 10
+    );
+    const regenWithLoss = simulateMotion(
+      [{ id: '1', type: 'Dwell/Traverse', duration: 1, distance: 100, velocity: 100, accel: 0, decel: 0, jerk: 0, payload: 0, calcTarget: 'velocity' }],
+      0.005, 'Time Based', 5, null, 0, 0.8, -4.0, undefined, 'Linear', 10
+    );
+    const midIdx = Math.floor(regenIdeal.length / 2);
+    expect(Math.abs(regenWithLoss[midIdx].torque)).toBeLessThan(Math.abs(regenIdeal[midIdx].torque));
+  });
+
+  it('verifies voltage-speed saturation envelope, drive currents, gearbox resonance ratio & gravity-assist holding brake', () => {
+    const motor = {
+      ratedSpeed: 3000,
+      peakSpeed: 6000,
+      ratedTorque: 4.5,
+      peakTorque: 14.0,
+      ratedCurrent: 3.8,
+      voltageConstant: 95,
+      windingResistance: 1.8,
+      windingInductance: 9.0,
+      polePairs: 4
+    };
+    const lowSpeedEnv = calculateVoltageSpeedEnvelope(motor, 540, 1500, 8.0, 0.2, 0.9);
+    expect(lowSpeedEnv.isVoltageCompliant).toBe(true);
+    const highSpeedSat = calculateVoltageSpeedEnvelope(motor, 400, 5800, 13.0, 0.8, 0.85);
+    expect(highSpeedSat.isVoltageCompliant).toBe(false);
+
+    const driveCheckOk = calculateDriveCurrentVerification(motor, { ratedOutputCurrent: 6, maxCurrent: 15, pwmFrequency: 8 }, 3.2, 10.0, 8, 40);
+    expect(driveCheckOk.isContinuousPass).toBe(true);
+    expect(driveCheckOk.isPeakPass).toBe(true);
+
+    const driveCheckDeratedFail = calculateDriveCurrentVerification(motor, { ratedOutputCurrent: 4.5, maxCurrent: 10, pwmFrequency: 4 }, 4.6, 12.0, 16, 55);
+    expect(driveCheckDeratedFail.deratedContinuousCurrentA).toBeLessThan(4.5);
+    expect(driveCheckDeratedFail.isContinuousPass).toBe(false);
+    expect(driveCheckDeratedFail.isPeakPass).toBe(false);
+
+    const resDirect = calculateTwoMassResonance(2.5, 25.0, 12.0, 0.05, 1);
+    const resGeared = calculateTwoMassResonance(2.5, 25.0, 12.0, 0.05, 5);
+    expect(resDirect.resonanceFreqHz).toBeGreaterThan(0);
+    expect(resGeared.resonanceFreqHz).not.toBeCloseTo(resDirect.resonanceFreqHz, 1);
+
+    // Vertical gravity-assisted holding brake: required 6 Nm vs 8 Nm brake -> S = 1.33 < 2.0 (unsafe)
+    const unsafeBrake = calculateHoldingBrakeVerification(6.0, 8.0);
+    const safeBrake = calculateHoldingBrakeVerification(6.0, 15.0);
+    expect(unsafeBrake.isBrakeSafe).toBe(false);
+    expect(safeBrake.isBrakeSafe).toBe(true);
+  });
+
+  it('generates valid PLC motion code across Siemens, Beckhoff, Rockwell & PLCopen and neutralizes CSV formulas', () => {
+    const axisNode: TreeNode = {
+      id: 'ax-plc',
+      label: 'Z & <Gantry>',
+      icon: 'axis',
+      type: 'axis',
+      parameters: {
+        axisUsage: 'Linear',
+        feedConstant: 10,
+        gearboxRatio: 5,
+        ratedSpeed: 3000,
+        ratedTorque: 5.5,
+        peakTorque: 16.0,
+        motionProfileData: JSON.stringify([
+          { id: '1', type: 'Trapezoidal', duration: 0.4, distance: 120, velocity: 400, accel: 2000, decel: 2000, jerk: 0, payload: 5, calcTarget: 'distance' }
+        ])
+      }
+    };
+
+    const siemens = generatePlcMotionCode(axisNode, 'siemens');
+    expect(siemens.code).toContain('TO_PositioningAxis');
+
+    const beckhoff = generatePlcMotionCode(axisNode, 'beckhoff');
+    expect(beckhoff.code).toContain('<TcMotionPackage xmlns=');
+    expect(beckhoff.code).toContain('</TcMotionPackage>');
+    expect(beckhoff.code).toContain('END_PROGRAM');
+
+    const rockwell = generatePlcMotionCode(axisNode, 'rockwell');
+    expect(rockwell.code).toContain('<Programs Use="Context">');
+    expect(rockwell.code).toContain('<Program Use="Context"');
+    expect(rockwell.code).toContain('<Routines Use="Context">');
+    expect(rockwell.code).toContain('MSO(Z____Gantry_,MS_Z____Gantry__Power);');
+    expect(rockwell.code).toContain('MAM(Z____Gantry_,MS_Z____Gantry__Move,');
+
+    const plcopen = generatePlcMotionCode(axisNode, 'plcopen');
+    expect(plcopen.code).toContain('<inOutVars>');
+    expect(plcopen.code).toContain('http://www.w3.org/1999/xhtml');
+
+    const dangerousNode: TreeNode = {
+      id: 'ax-csv',
+      label: '=SUM(A1)',
+      icon: 'axis',
+      type: 'axis',
+      parameters: {
+        axisUsage: 'Linear',
+        mechanismType: '+cmd|calc',
+        motorVendor: '@evil',
+        driveVendor: '-1+2'
+      }
+    };
+    const csvOut = exportProjectToCSV([dangerousNode]);
+    expect(csvOut).toContain(`"'=SUM(A1)"`);
+    expect(csvOut).toContain(`"'+cmd|calc"`);
+    expect(csvOut).toContain(`"'@evil"`);
+    expect(csvOut).toContain(`"'-1+2"`);
+  });
+
+  it('checks single-pulse braking resistor overload in regen and shared DC bus calculators', () => {
+    // High-power short braking pulse -> triggers single-pulse thermal overload
+    const torques = Array(20).fill(-45);
+    const speeds = Array(20).fill(3000); // P_regen ≈ 14.1 kW * 1s = 14,137 J in 10s cycle => P_cont = 1,414 W, E_pulse_cap ≈ 18 kJ
+    const safePulse = calculateRegenEnergyAndResistor(torques, speeds, 0.05, 10, 560);
+    expect(safePulse.peakPulseEnergyJoules).toBeGreaterThan(10000);
+    expect(safePulse.recommendedResistorPowerW).toBeGreaterThanOrEqual(200);
+    expect(safePulse.resistorPulseCapacityJoules).toBe(safePulse.recommendedResistorPowerW * 10);
+
+    // Extreme single braking pulse on long cycle -> continuous average stays small (~200W) while 1 pulse exceeds 2000J cap
+    const extremeTorques = Array(5).fill(-50);
+    const extremeSpeeds = Array(5).fill(3000);
+    const unsafePulse = calculateRegenEnergyAndResistor(extremeTorques, extremeSpeeds, 0.2, 60, 560);
+    expect(unsafePulse.peakPulseEnergyJoules).toBeGreaterThan(unsafePulse.resistorPulseCapacityJoules);
+    expect(unsafePulse.isPulseThermalSafe).toBe(false);
+    expect(unsafePulse.pulseThermalUtilizationPercent).toBeGreaterThan(100);
+
+    // Shared DC bus single-pulse reduction when installed bus capacitance absorbs excursion
+    const axisCurves = [{ axisName: 'Lift', timePoints: [0, 0.5, 1.0, 5.0], powerWatts: [-8000, -8000, 1000, 1000] }];
+    const noCap = calculateSharedDcBusEnergy(axisCurves, 5.0, 540, 680, 4000, 0.22, 0);
+    const bigCap = calculateSharedDcBusEnergy(axisCurves, 5.0, 540, 680, 4000, 0.22, 100000);
+    expect(noCap.peakPulseEnergyJoules).toBeGreaterThan(bigCap.peakPulseEnergyJoules);
+    expect(bigCap.isPulseThermalSafe).toBe(true);
+  });
+
+  it('resolves SI/US global unit defaults and supports in/s³ linear jerk', () => {
+    expect(getDefaultUnitForSystem('length', 'metric')).toBe('mm');
+    expect(getDefaultUnitForSystem('length', 'imperial')).toBe('in');
+    expect(getDefaultUnitForSystem('mass', 'imperial')).toBe('lb');
+    expect(getDefaultUnitForSystem('torque', 'imperial')).toBe('lb-in');
+    expect(getUnitsForType('linearJerk')).toContain('in/s³');
   });
 });

@@ -57,14 +57,20 @@ export interface LinkageAnalysisResult {
  */
 export function solveFourBarKinematics(params: FourBarParameters): LinkageAnalysisResult {
   const {
-    crankLengthMm: a,
-    couplerLengthMm: b,
-    rockerLengthMm: c,
-    groundLengthMm: d,
-    couplerPointXMm = b / 2,
+    crankLengthMm: rawA,
+    couplerLengthMm: rawB,
+    rockerLengthMm: rawC,
+    groundLengthMm: rawD,
+    couplerPointXMm,
     couplerPointYMm = 20,
     crankRpm
   } = params;
+  const a = Math.max(1, rawA);
+  const b = Math.max(1, rawB);
+  const c = Math.max(1, rawC);
+  const d = Math.max(1, rawD);
+  const cpX = couplerPointXMm ?? b / 2;
+  const cpY = couplerPointYMm;
 
   const omega2 = (crankRpm * 2 * Math.PI) / 60; // rad/s
 
@@ -114,7 +120,7 @@ export function solveFourBarKinematics(params: FourBarParameters): LinkageAnalys
     // Law of cosines for transmission angle mu: between link b and link c
     // sDiag^2 = b^2 + c^2 - 2*b*c*cos(mu)
     const cosMu = (b * b + c * c - sDiagSq) / (2 * b * c);
-    let muRad = 0;
+    let muRad: number;
     let isSingular = false;
 
     if (cosMu < -1 || cosMu > 1) {
@@ -143,33 +149,45 @@ export function solveFourBarKinematics(params: FourBarParameters): LinkageAnalys
     const theta3 = Math.atan2(By - Ay, Bx - Ax);
 
     // Tracer Point P in global frame
-    const Px = Ax + couplerPointXMm * Math.cos(theta3) - couplerPointYMm * Math.sin(theta3);
-    const Py = Ay + couplerPointXMm * Math.sin(theta3) + couplerPointYMm * Math.cos(theta3);
+    const Px = Ax + cpX * Math.cos(theta3) - cpY * Math.sin(theta3);
+    const Py = Ay + cpX * Math.sin(theta3) + cpY * Math.cos(theta3);
 
-    // DAE Jacobian for angular velocity:
-    // [-b*sin(theta3), c*sin(theta4)] * [omega3, omega4]^T = [a*sin(theta2) * omega2, -a*cos(theta2) * omega2]^T
-    const sin3 = Math.sin(theta3);
-    const cos3 = Math.cos(theta3);
-    const sin4 = Math.sin(theta4);
-    const cos4 = Math.cos(theta4);
-
+    // DAE Jacobian for angular velocity & exact 2nd-order angular acceleration (alpha2 = 0):
+    // a*w2*[-sin2, cos2] + b*w3*[-sin3, cos3] - c*w4*[-sin4, cos4] = 0
+    // Differentiating wrt time:
+    // -a*w2^2*[cos2, sin2] - b*w3^2*[cos3, sin3] + c*w4^2*[cos4, sin4] + b*alpha3*[-sin3, cos3] - c*alpha4*[-sin4, cos4] = 0
     const detJ = c * Math.sin(theta4 - theta3);
-    let omega3 = 0, omega4 = 0;
+    let omega3 = 0, omega4 = 0, alpha3 = 0, alpha4 = 0;
 
     if (Math.abs(detJ) > 1e-4) {
       omega3 = (a * omega2 * Math.sin(theta4 - theta2)) / (b * Math.sin(theta3 - theta4));
       omega4 = (a * omega2 * Math.sin(theta3 - theta2)) / (c * Math.sin(theta3 - theta4));
+
+      const rhsX = a * omega2 * omega2 * Math.cos(theta2) + b * omega3 * omega3 * Math.cos(theta3) - c * omega4 * omega4 * Math.cos(theta4);
+      const rhsY = a * omega2 * omega2 * Math.sin(theta2) + b * omega3 * omega3 * Math.sin(theta3) - c * omega4 * omega4 * Math.sin(theta4);
+      // [[-b*sin3, c*sin4], [b*cos3, -c*cos4]] * [alpha3, alpha4]^T = [rhsX, rhsY]^T
+      const detFull = b * c * Math.sin(theta3 - theta4);
+      if (Math.abs(detFull) > 1e-4) {
+        alpha3 = (rhsX * (-c * Math.cos(theta4)) - (c * Math.sin(theta4)) * rhsY) / detFull;
+        alpha4 = ((-b * Math.sin(theta3)) * rhsY - rhsX * (b * Math.cos(theta3))) / detFull;
+      }
     }
 
-    // Tracer Point Velocity
-    const vPx = -a * omega2 * Math.sin(theta2) - omega3 * (couplerPointXMm * Math.sin(theta3) + couplerPointYMm * Math.cos(theta3));
-    const vPy = a * omega2 * Math.cos(theta2) + omega3 * (couplerPointXMm * Math.cos(theta3) - couplerPointYMm * Math.sin(theta3));
+    // Tracer Point Velocity & Exact Analytical Acceleration (m/s^2)
+    const vPx = -a * omega2 * Math.sin(theta2) - omega3 * (cpX * Math.sin(theta3) + cpY * Math.cos(theta3));
+    const vPy = a * omega2 * Math.cos(theta2) + omega3 * (cpX * Math.cos(theta3) - cpY * Math.sin(theta3));
     const tracerVel = Math.sqrt(vPx * vPx + vPy * vPy);
     if (tracerVel > maxTracerVel) maxTracerVel = tracerVel;
 
-    // Rocker and Tracer Acceleration (approx finite differentiation or analytical)
-    const alpha4 = (omega4 * omega2 * 0.5); // analytical proxy
-    const tracerAcc = (tracerVel * omega2) / 1000;
+    const aPx =
+      -a * omega2 * omega2 * Math.cos(theta2)
+      - alpha3 * (cpX * Math.sin(theta3) + cpY * Math.cos(theta3))
+      - omega3 * omega3 * (cpX * Math.cos(theta3) - cpY * Math.sin(theta3));
+    const aPy =
+      -a * omega2 * omega2 * Math.sin(theta2)
+      + alpha3 * (cpX * Math.cos(theta3) - cpY * Math.sin(theta3))
+      - omega3 * omega3 * (cpX * Math.sin(theta3) + cpY * Math.cos(theta3));
+    const tracerAcc = Math.sqrt(aPx * aPx + aPy * aPy) / 1000; // mm/s^2 -> m/s^2
     if (tracerAcc > maxTracerAcc) maxTracerAcc = tracerAcc;
 
     const isTransmissionSafe = muDeg >= 45.0 && muDeg <= 135.0;
@@ -195,7 +213,7 @@ export function solveFourBarKinematics(params: FourBarParameters): LinkageAnalys
     });
   }
 
-  const isTransmissionAcceptable = minMu >= 45.0;
+  const isTransmissionAcceptable = minMu >= 45.0 && maxMu <= 135.0;
   const recommendations: string[] = [];
 
   if (grashofClass === 'Non-Grashof (Triple-Rocker)') {
@@ -237,10 +255,12 @@ export function synthesizeLinkageForTarget(
   const strokeY = Math.max(20, maxY - minY);
   const totalStroke = Math.sqrt(strokeX * strokeX + strokeY * strokeY);
 
-  const crank = parseFloat((totalStroke * 0.35).toFixed(1));
-  const ground = baseGroundLengthMm;
-  const coupler = parseFloat((totalStroke * 0.95).toFixed(1));
-  const rocker = parseFloat((totalStroke * 0.85).toFixed(1));
+  const ground = Math.max(40, baseGroundLengthMm);
+  const crank = parseFloat(Math.min(ground * 0.45, Math.max(15, totalStroke * 0.35)).toFixed(1));
+  const coupler = parseFloat(Math.max(crank + 15, totalStroke * 0.95, ground * 0.75).toFixed(1));
+  // Ensure Grashof Crank-Rocker feasibility: crank + maxLink <= other two
+  const minRocker = Math.max(crank + 10, Math.abs(ground - coupler) + crank + 12, totalStroke * 0.85);
+  const rocker = parseFloat(minRocker.toFixed(1));
 
   return {
     crankLengthMm: crank,

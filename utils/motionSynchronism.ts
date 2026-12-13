@@ -28,61 +28,77 @@ export interface FlyingShearSimulationResult {
 export function simulateFlyingShearProfile(
   productLengthMm: number = 500,
   lineSpeedMmS: number = 600,
-  cutStrokeLengthMm: number = 150,
+  _cutStrokeLengthMm: number = 150,
   cutDurationSec: number = 0.15
 ): FlyingShearSimulationResult {
-  const lineSpeed = lineSpeedMmS;
-  const accelTimeSec = 0.12; // Time to accelerate carriage up to line speed
+  const safeProd = Math.max(20, productLengthMm);
+  const lineSpeed = Math.max(10, lineSpeedMmS);
+  const totalCycleTimeSec = safeProd / lineSpeed;
+
+  // Allocate phase durations dynamically inside totalCycleTimeSec while keeping C1 velocity continuity
+  const syncTimeSec = Math.min(Math.max(0.02, cutDurationSec), totalCycleTimeSec * 0.45);
+  const remaining = Math.max(0.05, totalCycleTimeSec - syncTimeSec);
+  const accelTimeSec = Math.min(0.12, remaining * 0.25);
+  const decelTimeSec = Math.min(0.10, remaining * 0.20);
+  const returnTimeSec = Math.max(0.03, remaining * 0.45);
+
   const accelDistMm = 0.5 * lineSpeed * accelTimeSec;
-
-  const syncDistMm = lineSpeed * cutDurationSec;
-  const syncTimeSec = cutDurationSec;
-
-  const returnTimeSec = 0.25;
-  const returnDistMm = accelDistMm + syncDistMm;
-
-  const totalCycleTimeSec = productLengthMm / lineSpeed;
-  const dwellTimeSec = Math.max(0, totalCycleTimeSec - (accelTimeSec + syncTimeSec + returnTimeSec));
+  const syncDistMm = lineSpeed * syncTimeSec;
+  const decelDistMm = 0.5 * lineSpeed * decelTimeSec;
+  const returnDistMm = accelDistMm + syncDistMm + decelDistMm;
 
   const profile: MasterSlavePoint[] = [];
-  const numPoints = 80;
+  const numPoints = 100;
 
-  let currentDist = 0;
+  const t1 = accelTimeSec;
+  const t2 = t1 + syncTimeSec;
+  const t3 = t2 + decelTimeSec;
+  const t4 = t3 + returnTimeSec;
+
   for (let i = 0; i <= numPoints; i++) {
     const t = (i / numPoints) * totalCycleTimeSec;
     const masterPos = (t / totalCycleTimeSec) * 360;
 
-    let slavePos = 0;
-    let slaveVel = 0;
-    let slaveAcc = 0;
-    let phase: 'sync' | 'accel' | 'return' | 'dwell' = 'dwell';
+    let slavePos: number;
+    let slaveVel: number;
+    let slaveAcc: number;
+    let phase: 'sync' | 'accel' | 'return' | 'dwell';
 
-    if (t <= accelTimeSec) {
-      // Phase 1: Acceleration
+    if (t <= t1) {
       phase = 'accel';
-      const alpha = t / accelTimeSec;
+      const alpha = t / t1;
       slaveVel = lineSpeed * alpha;
       slavePos = 0.5 * lineSpeed * t * alpha;
-      slaveAcc = lineSpeed / accelTimeSec;
-    } else if (t <= accelTimeSec + syncTimeSec) {
-      // Phase 2: Synchronous Cutting
+      slaveAcc = lineSpeed / t1;
+    } else if (t <= t2) {
       phase = 'sync';
-      const dt = t - accelTimeSec;
+      const dt = t - t1;
       slaveVel = lineSpeed;
       slavePos = accelDistMm + lineSpeed * dt;
       slaveAcc = 0;
-    } else if (t <= accelTimeSec + syncTimeSec + returnTimeSec) {
-      // Phase 3: Return to home
+    } else if (t <= t3) {
+      // Smooth C1 deceleration from +lineSpeed to 0 before reversing
       phase = 'return';
-      const dt = t - (accelTimeSec + syncTimeSec);
-      const alpha = dt / returnTimeSec;
-      // Poly3 return motion
-      const s = 1 - (3 * alpha * alpha - 2 * alpha * alpha * alpha);
-      slavePos = returnDistMm * s;
-      slaveVel = -returnDistMm * (6 * alpha - 6 * alpha * alpha) / returnTimeSec;
-      slaveAcc = -returnDistMm * (6 - 12 * alpha) / (returnTimeSec * returnTimeSec);
+      const dt = t - t2;
+      const aDec = -lineSpeed / decelTimeSec;
+      slaveVel = lineSpeed + aDec * dt;
+      slavePos = accelDistMm + syncDistMm + lineSpeed * dt + 0.5 * aDec * dt * dt;
+      slaveAcc = aDec;
+    } else if (t <= t4) {
+      // Poly5 return from (pos = returnDistMm, v = 0) to (pos = 0, v = 0)
+      phase = 'return';
+      const u = (t - t3) / returnTimeSec;
+      const u2 = u * u;
+      const u3 = u2 * u;
+      const u4 = u3 * u;
+      const u5 = u4 * u;
+      const sNorm = 10 * u3 - 15 * u4 + 6 * u5;
+      const vNorm = 30 * u2 - 60 * u3 + 30 * u4;
+      const aNorm = 60 * u - 180 * u2 + 120 * u3;
+      slavePos = returnDistMm * (1 - sNorm);
+      slaveVel = -(returnDistMm / returnTimeSec) * vNorm;
+      slaveAcc = -(returnDistMm / (returnTimeSec * returnTimeSec)) * aNorm;
     } else {
-      // Phase 4: Dwell
       phase = 'dwell';
       slavePos = 0;
       slaveVel = 0;
@@ -137,24 +153,34 @@ export function simulateRotaryKnifeProfile(
   knifeCircumferenceMm: number = 400,
   webSpeedMmS: number = 800
 ): RotaryKnifeSimulationResult {
-  const syncSpeedRpm = (webSpeedMmS / knifeCircumferenceMm) * 60;
-  const speedRatio = formatLengthMm / knifeCircumferenceMm;
+  const safeFormat = Math.max(20, formatLengthMm);
+  const safeCirc = Math.max(20, knifeCircumferenceMm);
+  const safeWeb = Math.max(10, webSpeedMmS);
+
+  const syncSpeedRpm = (safeWeb / safeCirc) * 60;
+  const speedRatio = safeFormat / safeCirc; // >1: format > circ (knife dwells/slows between cuts), <1: speeds up
+  // Exact kinematic slope d(theta_knife)/d(theta_master) at cutting zone = speedRatio so knife surface speed === webSpeed
+  const kSync = speedRatio;
 
   const profile: Array<{ masterDeg: number; knifeAngleDeg: number; knifeSpeedRpm: number }> = [];
   const numSteps = 72;
-
   let maxRpm = 0;
+
+  // Periodic smooth cam: theta_knife(M) = M + A * sin(M), where d(theta_knife)/dM at M=180° is 1 - A = speedRatio => A = 1 - speedRatio
+  // Clamped amplitude prevents backward reversal for extreme ratios, while matching exact syncSpeedRpm around M=180° when |1 - kSync| <= 0.9
+  const ampRad = Math.max(-0.85, Math.min(0.85, 1 - kSync));
+  const masterMeanRpm = syncSpeedRpm / Math.max(0.1, kSync);
 
   for (let i = 0; i <= numSteps; i++) {
     const masterDeg = (i / numSteps) * 360;
-    // Synchronous zone is centered at cutting angle (180 deg +/- 20 deg)
     const rad = (masterDeg * Math.PI) / 180;
-    // Modulation based on format length ratio
-    const angleModulation = Math.sin(rad) * (1 - speedRatio) * 35;
-    const knifeAngleDeg = (masterDeg * (1 / speedRatio) + angleModulation) % 360;
-    const knifeSpeedRpm = syncSpeedRpm * (1 + (1 - speedRatio) * Math.cos(rad));
+    const knifeRad = rad + ampRad * Math.sin(rad);
+    const knifeAngleDeg = ((knifeRad * 180) / Math.PI + 360) % 360;
+    // Exact derivative: d(knife)/d(master) = 1 + ampRad * cos(rad)
+    const slope = 1 + ampRad * Math.cos(rad);
+    const knifeSpeedRpm = masterMeanRpm * slope;
 
-    maxRpm = Math.max(maxRpm, knifeSpeedRpm);
+    maxRpm = Math.max(maxRpm, Math.abs(knifeSpeedRpm));
 
     profile.push({
       masterDeg: parseFloat(masterDeg.toFixed(1)),

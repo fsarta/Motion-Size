@@ -1,7 +1,11 @@
 import React, { useState, useMemo } from 'react';
-import { X, Scissors, RotateCw, GitMerge, Play, CheckCircle2, Info, ArrowRight } from 'lucide-react';
-import { TreeNode } from '../../types';
+import { Scissors, RotateCw, GitMerge, Save } from 'lucide-react';
+import { TreeNode, CamSector } from '../../types';
 import { simulateFlyingShearProfile, simulateRotaryKnifeProfile } from '../../utils/motionSynchronism';
+import { useProjectStore } from '../../store/useProjectStore';
+import { useToast } from '../ui/Toast';
+import { ModalShell } from '../ui/ModalShell';
+import { InteractiveChart } from '../ui/InteractiveChart';
 
 interface MultiAxisSyncModalProps {
   isOpen: boolean;
@@ -14,17 +18,33 @@ export const MultiAxisSyncModal: React.FC<MultiAxisSyncModalProps> = ({
   onClose,
   data
 }) => {
+  const { addCamTable, updateCamTable, camTables, updateNode } = useProjectStore();
+  const toast = useToast();
+
+  const axes = useMemo(() => {
+    const list: TreeNode[] = [];
+    const walk = (nodes: TreeNode[]) => {
+      for (const n of nodes) {
+        if (n.type === 'axis') list.push(n);
+        if (n.children) walk(n.children);
+      }
+    };
+    walk(data);
+    return list;
+  }, [data]);
+
+  const [targetAxisId, setTargetAxisId] = useState<string>(axes[0]?.id || '');
   const [appType, setAppType] = useState<'flyingShear' | 'rotaryKnife'>('flyingShear');
 
   // Flying Shear inputs
-  const [productLength, setProductLength] = useState<number>(600); // mm
-  const [lineSpeed, setLineSpeed] = useState<number>(750); // mm/s
-  const [cutDuration, setCutDuration] = useState<number>(0.15); // s
+  const [productLength, setProductLength] = useState<number>(600);
+  const [lineSpeed, setLineSpeed] = useState<number>(750);
+  const [cutDuration, setCutDuration] = useState<number>(0.15);
 
   // Rotary Knife inputs
-  const [formatLength, setFormatLength] = useState<number>(350); // mm
-  const [knifeCircumference, setKnifeCircumference] = useState<number>(400); // mm
-  const [webSpeed, setWebSpeed] = useState<number>(850); // mm/s
+  const [formatLength, setFormatLength] = useState<number>(350);
+  const [knifeCircumference, setKnifeCircumference] = useState<number>(400);
+  const [webSpeed, setWebSpeed] = useState<number>(850);
 
   const shearResult = useMemo(() => {
     return simulateFlyingShearProfile(productLength, lineSpeed, 150, cutDuration);
@@ -34,279 +54,423 @@ export const MultiAxisSyncModal: React.FC<MultiAxisSyncModalProps> = ({
     return simulateRotaryKnifeProfile(formatLength, knifeCircumference, webSpeed);
   }, [formatLength, knifeCircumference, webSpeed]);
 
-  if (!isOpen) return null;
+  const handleExportToProjectCam = () => {
+    const tableName =
+      appType === 'flyingShear'
+        ? `FlyingShear_${productLength}mm`
+        : `RotaryKnife_${formatLength}mm`;
+
+    let sectors: CamSector[];
+    if (appType === 'flyingShear') {
+      const n = shearResult.slaveProfile.length;
+      const syncStart = shearResult.slaveProfile[Math.floor(n * 0.25)];
+      const syncEnd = shearResult.slaveProfile[Math.floor(n * 0.45)];
+      const syncMasterDeg = syncStart?.masterPosDeg ?? 90;
+      const cutMasterEndDeg = syncEnd?.masterPosDeg ?? 162;
+      const syncSlaveMm = syncStart?.slavePosMm ?? shearResult.cuttingStrokeMm * 0.3;
+      const cutSlaveEndMm = syncEnd?.slavePosMm ?? shearResult.cuttingStrokeMm;
+      sectors = [
+        {
+          id: 'sync-s1',
+          masterStart: 0,
+          masterEnd: Math.round(syncMasterDeg),
+          slaveStart: 0,
+          slaveEnd: Number(syncSlaveMm.toFixed(2)),
+          law: 'Poly5'
+        },
+        {
+          id: 'sync-s2',
+          masterStart: Math.round(syncMasterDeg),
+          masterEnd: Math.round(cutMasterEndDeg),
+          slaveStart: Number(syncSlaveMm.toFixed(2)),
+          slaveEnd: Number(cutSlaveEndMm.toFixed(2)),
+          law: 'Straight Line'
+        },
+        {
+          id: 'sync-s3',
+          masterStart: Math.round(cutMasterEndDeg),
+          masterEnd: 360,
+          slaveStart: Number(cutSlaveEndMm.toFixed(2)),
+          slaveEnd: 0,
+          law: 'Poly5'
+        }
+      ];
+    } else {
+      sectors = [
+        {
+          id: 'rk-s1',
+          masterStart: 0,
+          masterEnd: 120,
+          slaveStart: 0,
+          slaveEnd: 120,
+          law: 'Poly5'
+        },
+        {
+          id: 'rk-s2',
+          masterStart: 120,
+          masterEnd: 240,
+          slaveStart: 120,
+          slaveEnd: 240,
+          law: 'Straight Line'
+        },
+        {
+          id: 'rk-s3',
+          masterStart: 240,
+          masterEnd: 360,
+          slaveStart: 240,
+          slaveEnd: 360,
+          law: 'Poly5'
+        }
+      ];
+    }
+
+    const existing = camTables.find((c) => c.name === tableName);
+    if (existing) {
+      updateCamTable(existing.id, {
+        ...existing,
+        masterRange: 360,
+        sectors
+      });
+    } else {
+      addCamTable(tableName);
+      const latest = useProjectStore.getState().camTables.find((c) => c.name === tableName);
+      if (latest) {
+        updateCamTable(latest.id, {
+          ...latest,
+          masterRange: 360,
+          sectors
+        });
+      }
+    }
+
+    const resolvedAxisId = targetAxisId || axes[0]?.id;
+    if (resolvedAxisId) {
+      updateNode(resolvedAxisId, {
+        profileType: 'Camming',
+        camTableName: tableName,
+        camTableId: tableName
+      });
+    }
+
+    toast.success(`Cam profile "${tableName}" saved to Project CamTables`);
+  };
+
+  const shearX = useMemo(
+    () => shearResult.slaveProfile.map((pt) => pt.masterPosDeg),
+    [shearResult.slaveProfile]
+  );
+  const shearSeries = useMemo(
+    () => [
+      {
+        id: 'pos',
+        label: 'Slave Position',
+        color: '#2563eb',
+        unit: 'mm',
+        values: shearResult.slaveProfile.map((pt) => pt.slavePosMm),
+        strokeWidth: 2.3
+      },
+      {
+        id: 'vel',
+        label: 'Slave Velocity',
+        color: '#059669',
+        unit: 'mm/s',
+        values: shearResult.slaveProfile.map((pt) => pt.slaveVelMmS),
+        independentScale: true
+      }
+    ],
+    [shearResult.slaveProfile]
+  );
+
+  const knifeX = useMemo(
+    () => knifeResult.profile.map((pt) => pt.masterDeg),
+    [knifeResult.profile]
+  );
+  const knifeSeries = useMemo(
+    () => [
+      {
+        id: 'rpm',
+        label: 'Knife Angular Speed',
+        color: '#7c3aed',
+        unit: 'RPM',
+        values: knifeResult.profile.map((pt) => pt.knifeSpeedRpm),
+        strokeWidth: 2.4
+      }
+    ],
+    [knifeResult.profile]
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-white rounded-md shadow-2xl border border-gray-400 w-full max-w-4xl max-h-[92vh] flex flex-col font-sans text-xs overflow-hidden">
-        
-        {/* Header */}
-        <div className="bg-slate-900 text-white px-5 py-3.5 flex justify-between items-center border-b border-slate-700 select-none">
-          <div className="flex items-center space-x-3">
-            <div className="p-1.5 bg-purple-600 rounded text-white shadow">
-              <GitMerge size={18} />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold tracking-tight">Multi-Axis Synchronism & Electronic Cam Master-Slave Suite</h2>
-              <div className="text-[10px] text-slate-300">
-                Flying Shear (Taglio al Volo) & Rotary Knife (Coltello Rotante) Dynamic Synchronization
-              </div>
-            </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Multi-Axis Synchronism & Electronic Cam Master-Slave Suite"
+      subtitle="Flying Shear (Linear Carriage) & Rotary Knife (Continuous Cam) Dynamic Synchronization"
+      icon={<GitMerge size={18} />}
+      iconBgClass="bg-violet-600 text-white"
+      maxWidthClass="max-w-4xl"
+      bodyClassName="flex-1 flex flex-col overflow-hidden p-0"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+          <div className="flex items-center space-x-2 text-xs">
+            <span className="text-slate-600 dark:text-slate-300 font-semibold">Target Axis:</span>
+            <select
+              value={targetAxisId || axes[0]?.id || ''}
+              onChange={(e) => setTargetAxisId(e.target.value)}
+              className="border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 rounded px-2 py-1 text-xs"
+            >
+              {axes.length === 0 ? (
+                <option value="">Cam Table Only</option>
+              ) : (
+                axes.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={handleExportToProjectCam}
+              className="flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-xs shadow-xs"
+            >
+              <Save size={13} />
+              <span>Export Cam to Project</span>
+            </button>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-slate-800 rounded text-gray-300 transition-colors">
-            <X size={18} />
-          </button>
-        </div>
-
-        {/* Tab Selector */}
-        <div className="bg-slate-100 border-b border-slate-200 px-5 py-2 flex space-x-2">
           <button
-            onClick={() => setAppType('flyingShear')}
-            className={`px-3 py-1.5 rounded text-xs font-bold transition-all flex items-center space-x-1.5 ${
-              appType === 'flyingShear'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <Scissors size={13} />
-            <span>Flying Shear (Taglio al Volo Carrello Mobile)</span>
-          </button>
-
-          <button
-            onClick={() => setAppType('rotaryKnife')}
-            className={`px-3 py-1.5 rounded text-xs font-bold transition-all flex items-center space-x-1.5 ${
-              appType === 'rotaryKnife'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <RotateCw size={13} />
-            <span>Rotary Knife (Coltello Rotante a Velocità Variabile)</span>
-          </button>
-        </div>
-
-        {/* Content Area */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          
-          {appType === 'flyingShear' ? (
-            <>
-              {/* Flying Shear Inputs */}
-              <div className="bg-slate-50 border border-slate-200 p-3 rounded grid grid-cols-3 gap-3">
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 uppercase block">Product Cut Length (mm)</label>
-                  <input
-                    type="number"
-                    value={productLength}
-                    onChange={e => setProductLength(Number(e.target.value))}
-                    className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 uppercase block">Continuous Line Speed (mm/s)</label>
-                  <input
-                    type="number"
-                    value={lineSpeed}
-                    onChange={e => setLineSpeed(Number(e.target.value))}
-                    className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 uppercase block">Tool In-Cut Duration (s)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={cutDuration}
-                    onChange={e => setCutDuration(Number(e.target.value))}
-                    className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* KPI Cards */}
-              <div className="grid grid-cols-4 gap-3">
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Cycle Period</span>
-                  <div className="text-2xl font-mono font-bold text-slate-900 mt-1">
-                    {shearResult.totalCycleTimeSec} <span className="text-xs font-normal">s</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">
-                    {Math.round(60 / shearResult.totalCycleTimeSec)} cuts / min
-                  </div>
-                </div>
-
-                <div className="p-3 bg-blue-50 border border-blue-200 rounded">
-                  <span className="text-[10px] font-bold text-blue-800 uppercase block">Synchronous Cut Stroke</span>
-                  <div className="text-2xl font-mono font-bold text-blue-950 mt-1">
-                    {shearResult.cuttingStrokeMm} <span className="text-xs font-normal">mm</span>
-                  </div>
-                  <div className="text-[10px] text-blue-700 mt-0.5">Tool in material at 1:1 speed</div>
-                </div>
-
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Total Carriage Stroke</span>
-                  <div className="text-2xl font-mono font-bold text-slate-900 mt-1">
-                    {shearResult.returnStrokeMm} <span className="text-xs font-normal">mm</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Max forward displacement</div>
-                </div>
-
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Peak Return Acceleration</span>
-                  <div className="text-2xl font-mono font-bold text-red-700 mt-1">
-                    {(shearResult.maxSlaveAccelerationMmS2 / 1000).toFixed(1)} <span className="text-xs font-normal">m/s²</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Fast return carriage jerk</div>
-                </div>
-              </div>
-
-              {/* Flying Shear Electronic Cam Graph */}
-              <div className="bg-white border border-slate-300 rounded p-4">
-                <div className="flex justify-between items-center mb-2">
-                  <div className="font-bold text-slate-800 text-xs">
-                    Slave Carriage Motion vs Master Web Position
-                  </div>
-                  <div className="flex items-center space-x-4 text-[10px]">
-                    <span className="flex items-center"><span className="w-3 h-0.5 bg-blue-600 mr-1.5 inline-block"></span> Slave Position (mm)</span>
-                    <span className="flex items-center"><span className="w-3 h-0.5 bg-emerald-600 mr-1.5 inline-block"></span> Slave Velocity (mm/s)</span>
-                  </div>
-                </div>
-
-                <div className="h-44 w-full bg-slate-50 rounded border border-slate-200 relative overflow-hidden flex items-center justify-center">
-                  <svg className="w-full h-full p-2" viewBox="0 0 800 160" preserveAspectRatio="none">
-                    <line x1="0" y1="80" x2="800" y2="80" stroke="#cbd5e1" strokeWidth="1" strokeDasharray="3,3" />
-
-                    {/* Position curve */}
-                    <path
-                      d={shearResult.slaveProfile.reduce((acc, pt, i) => {
-                        const x = (i / (shearResult.slaveProfile.length - 1)) * 800;
-                        const y = 140 - (pt.slavePosMm / Math.max(shearResult.returnStrokeMm, 1)) * 120;
-                        return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                      }, '')}
-                      fill="none"
-                      stroke="#2563eb"
-                      strokeWidth="2.5"
-                    />
-
-                    {/* Velocity curve */}
-                    <path
-                      d={shearResult.slaveProfile.reduce((acc, pt, i) => {
-                        const x = (i / (shearResult.slaveProfile.length - 1)) * 800;
-                        const y = 80 - (pt.slaveVelMmS / Math.max(shearResult.maxSlaveVelocityMmS, 1)) * 60;
-                        return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                      }, '')}
-                      fill="none"
-                      stroke="#059669"
-                      strokeWidth="1.5"
-                    />
-                  </svg>
-                </div>
-                <div className="flex justify-between text-[10px] text-slate-400 mt-1 font-mono">
-                  <span>Start Accel (0°)</span>
-                  <span className="text-emerald-700 font-bold">Synchronous Cut Zone</span>
-                  <span>Fast Return Home (360°)</span>
-                </div>
-              </div>
-            </>
-          ) : (
-            <>
-              {/* Rotary Knife Inputs */}
-              <div className="bg-slate-50 border border-slate-200 p-3 rounded grid grid-cols-3 gap-3">
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 uppercase block">Sheet Format Length (mm)</label>
-                  <input
-                    type="number"
-                    value={formatLength}
-                    onChange={e => setFormatLength(Number(e.target.value))}
-                    className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 uppercase block">Knife Cylinder Circumference (mm)</label>
-                  <input
-                    type="number"
-                    value={knifeCircumference}
-                    onChange={e => setKnifeCircumference(Number(e.target.value))}
-                    className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 uppercase block">Continuous Web Speed (mm/s)</label>
-                  <input
-                    type="number"
-                    value={webSpeed}
-                    onChange={e => setWebSpeed(Number(e.target.value))}
-                    className="w-full border border-slate-300 rounded p-1 text-xs font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* KPI Cards */}
-              <div className="grid grid-cols-3 gap-3">
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Format Ratio (L / C)</span>
-                  <div className="text-2xl font-mono font-bold text-slate-900 mt-1">
-                    {knifeResult.speedRatio} : 1
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">
-                    {knifeResult.speedRatio < 1 ? 'Cut shorter than cylinder (Accel)' : 'Cut longer than cylinder (Decel)'}
-                  </div>
-                </div>
-
-                <div className="p-3 bg-purple-50 border border-purple-200 rounded">
-                  <span className="text-[10px] font-bold text-purple-800 uppercase block">Max Angular Speed</span>
-                  <div className="text-2xl font-mono font-bold text-purple-950 mt-1">
-                    {knifeResult.maxAngularVelocityRpm} <span className="text-xs font-normal">RPM</span>
-                  </div>
-                  <div className="text-[10px] text-purple-700 mt-0.5">Peak speed outside cut zone</div>
-                </div>
-
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Production Rate</span>
-                  <div className="text-2xl font-mono font-bold text-emerald-800 mt-1">
-                    {Math.round((webSpeed / formatLength) * 60)} <span className="text-xs font-normal">cuts/min</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 mt-0.5">Continuous rotary web cutting</div>
-                </div>
-              </div>
-
-              {/* Rotary Knife Cam Curve */}
-              <div className="bg-white border border-slate-300 rounded p-4">
-                <div className="font-bold text-slate-800 text-xs mb-2">
-                  Rotary Knife Modulated Angular Speed Curve (RPM)
-                </div>
-                <div className="h-44 w-full bg-slate-50 rounded border border-slate-200 relative overflow-hidden flex items-center justify-center">
-                  <svg className="w-full h-full p-2" viewBox="0 0 800 160" preserveAspectRatio="none">
-                    <line x1="0" y1="80" x2="800" y2="80" stroke="#cbd5e1" strokeWidth="1" strokeDasharray="3,3" />
-
-                    <path
-                      d={knifeResult.profile.reduce((acc, pt, i) => {
-                        const x = (i / (knifeResult.profile.length - 1)) * 800;
-                        const y = 140 - (pt.knifeSpeedRpm / Math.max(knifeResult.maxAngularVelocityRpm, 1)) * 120;
-                        return i === 0 ? `M ${x} ${y}` : `${acc} L ${x} ${y}`;
-                      }, '')}
-                      fill="none"
-                      stroke="#7c3aed"
-                      strokeWidth="2.5"
-                    />
-                  </svg>
-                </div>
-              </div>
-            </>
-          )}
-
-        </div>
-
-        {/* Footer */}
-        <div className="bg-slate-100 border-t border-slate-300 px-5 py-3 flex justify-end">
-          <button
+            type="button"
             onClick={onClose}
             className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded font-bold text-xs"
           >
             Close
           </button>
         </div>
+      }
+    >
+      {/* Tab Selector */}
+      <div className="bg-slate-100 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 px-5 py-2 flex flex-wrap gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setAppType('flyingShear')}
+          className={`px-3 py-1.5 rounded text-xs font-bold transition-all flex items-center space-x-1.5 ${
+            appType === 'flyingShear'
+              ? 'bg-sky-600 text-white shadow-xs'
+              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Scissors size={13} />
+          <span>Flying Shear (Reciprocating Carriage)</span>
+        </button>
 
+        <button
+          type="button"
+          onClick={() => setAppType('rotaryKnife')}
+          className={`px-3 py-1.5 rounded text-xs font-bold transition-all flex items-center space-x-1.5 ${
+            appType === 'rotaryKnife'
+              ? 'bg-sky-600 text-white shadow-xs'
+              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <RotateCw size={13} />
+          <span>Rotary Knife (Variable-Speed Web Cut)</span>
+        </button>
       </div>
-    </div>
+
+      {/* Content Area */}
+      <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        {appType === 'flyingShear' ? (
+          <>
+            <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 rounded grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                  Product Cut Length (mm)
+                </label>
+                <input
+                  type="number"
+                  value={productLength}
+                  onChange={(e) => setProductLength(Math.max(10, Number(e.target.value) || 10))}
+                  className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                  Continuous Line Speed (mm/s)
+                </label>
+                <input
+                  type="number"
+                  value={lineSpeed}
+                  onChange={(e) => setLineSpeed(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                  Tool In-Cut Duration (s)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={cutDuration}
+                  onChange={(e) => setCutDuration(Math.max(0.01, Number(e.target.value) || 0.01))}
+                  className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">Cycle Period</span>
+                <div className="text-2xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-1">
+                  {shearResult.totalCycleTimeSec} <span className="text-xs font-normal">s</span>
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  {Math.round(60 / Math.max(0.01, shearResult.totalCycleTimeSec))} cuts / min
+                </div>
+              </div>
+
+              <div className="p-3 bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 rounded">
+                <span className="text-[10px] font-bold text-sky-800 dark:text-sky-300 uppercase block">
+                  Synchronous Cut Stroke
+                </span>
+                <div className="text-2xl font-mono font-bold text-sky-950 dark:text-sky-100 mt-1">
+                  {shearResult.cuttingStrokeMm} <span className="text-xs font-normal">mm</span>
+                </div>
+                <div className="text-[10px] text-sky-700 dark:text-sky-400 mt-0.5">
+                  Tool matched 1:1 with web
+                </div>
+              </div>
+
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                  Total Carriage Stroke
+                </span>
+                <div className="text-2xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-1">
+                  {shearResult.returnStrokeMm} <span className="text-xs font-normal">mm</span>
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">Peak forward travel</div>
+              </div>
+
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                  Peak Return Acceleration
+                </span>
+                <div className="text-2xl font-mono font-bold text-rose-700 dark:text-rose-400 mt-1">
+                  {(shearResult.maxSlaveAccelerationMmS2 / 1000).toFixed(1)}{' '}
+                  <span className="text-xs font-normal">m/s²</span>
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">Fast return carriage peak</div>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-4">
+              <div className="font-bold text-slate-800 dark:text-slate-100 text-xs mb-2">
+                Slave Carriage Position & Velocity vs Master Angle
+              </div>
+              <InteractiveChart
+                xValues={shearX}
+                series={shearSeries}
+                xLabel="Master Web Cycle"
+                xUnit="°"
+                yLabel="Position"
+                yUnit="mm"
+                height={210}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 rounded grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                  Sheet Format Length (mm)
+                </label>
+                <input
+                  type="number"
+                  value={formatLength}
+                  onChange={(e) => setFormatLength(Math.max(10, Number(e.target.value) || 10))}
+                  className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                  Knife Cylinder Circumference (mm)
+                </label>
+                <input
+                  type="number"
+                  value={knifeCircumference}
+                  onChange={(e) => setKnifeCircumference(Math.max(10, Number(e.target.value) || 10))}
+                  className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                  Continuous Web Speed (mm/s)
+                </label>
+                <input
+                  type="number"
+                  value={webSpeed}
+                  onChange={(e) => setWebSpeed(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                  Format Ratio (L / C)
+                </span>
+                <div className="text-2xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-1">
+                  {knifeResult.speedRatio} : 1
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  {knifeResult.speedRatio < 1
+                    ? 'Cut shorter than cylinder (Accel outside cut)'
+                    : 'Cut longer than cylinder (Decel outside cut)'}
+                </div>
+              </div>
+
+              <div className="p-3 bg-violet-50 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 rounded">
+                <span className="text-[10px] font-bold text-violet-800 dark:text-violet-300 uppercase block">
+                  Max Angular Speed
+                </span>
+                <div className="text-2xl font-mono font-bold text-violet-950 dark:text-violet-100 mt-1">
+                  {knifeResult.maxAngularVelocityRpm} <span className="text-xs font-normal">RPM</span>
+                </div>
+                <div className="text-[10px] text-violet-700 dark:text-violet-400 mt-0.5">
+                  Peak speed outside cut zone
+                </div>
+              </div>
+
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
+                <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                  Production Rate
+                </span>
+                <div className="text-2xl font-mono font-bold text-emerald-800 dark:text-emerald-400 mt-1">
+                  {Math.round((webSpeed / Math.max(1, formatLength)) * 60)}{' '}
+                  <span className="text-xs font-normal">cuts/min</span>
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">Continuous rotary web cutting</div>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-4">
+              <div className="font-bold text-slate-800 dark:text-slate-100 text-xs mb-2">
+                Rotary Knife Modulated Angular Speed Curve (RPM)
+              </div>
+              <InteractiveChart
+                xValues={knifeX}
+                series={knifeSeries}
+                xLabel="Master Web Cycle"
+                xUnit="°"
+                yLabel="Speed"
+                yUnit="RPM"
+                height={210}
+              />
+            </div>
+          </>
+        )}
+      </div>
+    </ModalShell>
   );
 };

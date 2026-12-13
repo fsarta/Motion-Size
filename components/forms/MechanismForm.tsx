@@ -1,10 +1,18 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { UnitType } from '../../utils/unitConversion';
+import { useI18n } from '../../i18n/I18nContext';
 import { UnitInput, InputGroup, Select } from '../Common';
 import { InertiaCalculatorModal } from '../InertiaCalculatorModal';
 import { TransmissionCalculatorModal } from '../TransmissionCalculatorModal';
 import { FrictionCalculatorModal } from '../FrictionCalculatorModal';
 import { Calculator, Info } from 'lucide-react';
+import { NodeParameters } from '../../types';
+
+const DENSITY: Record<'steel' | 'aluminum' | 'pom', number> = {
+  steel: 7.85,      // g/cm3
+  aluminum: 2.70,   // g/cm3
+  pom: 1.41         // g/cm3
+};
 
 type FieldConfig = {
   key: string;
@@ -231,16 +239,10 @@ const MechanismVisualizer = ({ type, angle }: { type: string, angle: number }) =
   };
 
   return (
-    <div className="flex-1 bg-gradient-to-br from-slate-700 to-slate-900 rounded-sm relative overflow-hidden flex items-center justify-center p-4 shadow-inner">
+    <div className="flex-1 bg-slate-100 dark:bg-slate-950 rounded-sm relative overflow-hidden flex items-center justify-center p-3 shadow-inner border border-slate-300 dark:border-slate-700">
       <div className="relative w-full max-w-[500px] h-[180px]">
         <svg viewBox="0 0 600 300" className="w-full h-full">
-           <defs>
-             <linearGradient id="grad" x1="0%" y1="0%" x2="0%" y2="100%">
-               <stop offset="0%" style={{stopColor:'#ffffff', stopOpacity:1}} />
-               <stop offset="100%" style={{stopColor:'#e2e8f0', stopOpacity:1}} />
-             </linearGradient>
-           </defs>
-           <rect width="600" height="300" fill="url(#grad)" rx="8" />
+           <rect width="600" height="300" rx="8" className="fill-white dark:fill-slate-900 stroke-slate-200 dark:stroke-slate-700" strokeWidth="1.5" />
            {getSvgContent()}
         </svg>
       </div>
@@ -257,17 +259,18 @@ const MechanismVisualizer = ({ type, angle }: { type: string, angle: number }) =
 const InlineSmartCalculator = ({
   fieldKey,
   label,
-  initialValue,
   onApply,
   onOpenFullModal,
-  onClose
+  onClose,
+  align = 'right'
 }: {
   fieldKey: string;
   label: string;
-  initialValue: any;
+  initialValue?: unknown;
   onApply: (val: string) => void;
   onOpenFullModal: () => void;
   onClose: () => void;
+  align?: 'left' | 'right';
 }) => {
   const isInertia = fieldKey.toLowerCase().includes('inertia');
   const isFriction = fieldKey === 'frictionCoeff';
@@ -277,12 +280,6 @@ const InlineSmartCalculator = ({
   const [diaMm, setDiaMm] = useState<number>(30);
   const [lenMm, setLenMm] = useState<number>(200);
   const [material, setMaterial] = useState<'steel' | 'aluminum' | 'pom'>('steel');
-
-  const DENSITY = {
-    steel: 7.85,      // g/cm3
-    aluminum: 2.70,   // g/cm3
-    pom: 1.41         // g/cm3
-  };
 
   const calculatedInertiaKgCm2 = useMemo(() => {
     const rCm = diaMm / 20;
@@ -308,45 +305,45 @@ const InlineSmartCalculator = ({
   }, [z1, z2]);
 
   return (
-    <div className="absolute right-0 top-8 z-50 w-72 bg-white border border-blue-400 rounded shadow-xl p-3 text-xs text-slate-800 space-y-2">
-      <div className="flex items-center justify-between border-b pb-1.5">
-        <span className="font-bold text-blue-900 flex items-center space-x-1">
-          <Calculator size={13} className="text-blue-600 mr-1" />
+    <div className={`absolute ${align === 'left' ? 'left-0' : 'right-0'} top-full mt-1 z-50 w-64 sm:w-72 max-h-72 overflow-y-auto bg-white dark:bg-slate-900 border border-sky-400 dark:border-sky-600 rounded shadow-xl p-3 text-xs text-slate-800 dark:text-slate-100 space-y-2`}>
+      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-1.5">
+        <span className="font-bold text-sky-900 dark:text-sky-300 flex items-center space-x-1">
+          <Calculator size={13} className="text-sky-600 dark:text-sky-400 mr-1" />
           <span>Quick {label}</span>
         </span>
-        <button onClick={onClose} className="text-gray-400 hover:text-gray-700 font-bold p-0.5">✕</button>
+        <button type="button" aria-label="Close quick calculator" onClick={onClose} className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 font-bold p-0.5">✕</button>
       </div>
 
       {isInertia && (
         <div className="space-y-2">
-          <div className="text-[10px] text-gray-500 font-bold uppercase">Solid Cylinder Geometry</div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase">Solid Cylinder Geometry</div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="text-[10px] text-gray-500 block">Diameter (mm)</label>
+              <label className="text-[10px] text-slate-500 dark:text-slate-400 block">Diameter (mm)</label>
               <input 
                 type="number" 
                 value={diaMm} 
                 onChange={e => setDiaMm(Math.max(1, Number(e.target.value)))}
-                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+                className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded px-1.5 py-0.5 text-xs font-mono"
               />
             </div>
             <div>
-              <label className="text-[10px] text-gray-500 block">Length (mm)</label>
+              <label className="text-[10px] text-slate-500 dark:text-slate-400 block">Length (mm)</label>
               <input 
                 type="number" 
                 value={lenMm} 
                 onChange={e => setLenMm(Math.max(1, Number(e.target.value)))}
-                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+                className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded px-1.5 py-0.5 text-xs font-mono"
               />
             </div>
           </div>
 
           <div>
-            <label className="text-[10px] text-gray-500 block">Material</label>
+            <label className="text-[10px] text-slate-500 dark:text-slate-400 block">Material</label>
             <select 
               value={material} 
-              onChange={e => setMaterial(e.target.value as any)}
-              className="w-full border border-gray-300 rounded px-1 py-0.5 text-xs bg-white"
+              onChange={e => setMaterial(e.target.value as 'steel' | 'aluminum' | 'pom')}
+              className="w-full border border-slate-300 dark:border-slate-600 rounded px-1 py-0.5 text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
             >
               <option value="steel">Steel (7.85 g/cm³)</option>
               <option value="aluminum">Aluminum (2.70 g/cm³)</option>
@@ -354,21 +351,23 @@ const InlineSmartCalculator = ({
             </select>
           </div>
 
-          <div className="p-1.5 bg-blue-50 border border-blue-200 rounded flex justify-between items-center text-[11px]">
-            <span className="text-blue-800">Mass: <strong>{calculatedMassKg} kg</strong></span>
-            <span className="font-bold text-blue-900 font-mono">J: {calculatedInertiaKgCm2} kg·cm²</span>
+          <div className="p-1.5 bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 rounded flex justify-between items-center text-[11px]">
+            <span className="text-sky-800 dark:text-sky-200">Mass: <strong>{calculatedMassKg} kg</strong></span>
+            <span className="font-bold text-sky-900 dark:text-sky-100 font-mono">J: {calculatedInertiaKgCm2} kg·cm²</span>
           </div>
 
-          <div className="flex space-x-2 pt-1 border-t">
+          <div className="flex space-x-2 pt-1 border-t border-slate-200 dark:border-slate-700">
             <button
+              type="button"
               onClick={onOpenFullModal}
-              className="flex-1 py-1 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded border border-gray-300 text-center"
+              className="flex-1 py-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded border border-slate-300 dark:border-slate-600 text-center"
             >
               Advanced Modal...
             </button>
             <button
+              type="button"
               onClick={() => onApply(String(calculatedInertiaKgCm2))}
-              className="flex-1 py-1 text-[10px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded text-center shadow-sm"
+              className="flex-1 py-1 text-[10px] font-bold text-white bg-sky-600 hover:bg-sky-700 rounded text-center shadow-sm"
             >
               Apply J
             </button>
@@ -378,7 +377,7 @@ const InlineSmartCalculator = ({
 
       {isFriction && (
         <div className="space-y-2">
-          <div className="text-[10px] text-gray-500 font-bold uppercase">Industrial Guideway Presets (µ)</div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase">Industrial Guideway Presets (µ)</div>
           <div className="space-y-1">
             {[
               { label: 'Ball Guideway (Lubricated)', val: '0.004' },
@@ -389,20 +388,22 @@ const InlineSmartCalculator = ({
               { label: 'Dry Steel on Steel', val: '0.35' }
             ].map(preset => (
               <button
+                type="button"
                 key={preset.label}
                 onClick={() => onApply(preset.val)}
-                className="w-full text-left px-2 py-1 rounded bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 flex justify-between items-center transition-colors text-[11px]"
+                className="w-full text-left px-2 py-1 rounded bg-slate-50 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/60 border border-slate-200 dark:border-slate-700 hover:border-sky-300 flex justify-between items-center transition-colors text-[11px]"
               >
                 <span className="truncate">{preset.label}</span>
-                <span className="font-mono font-bold text-blue-700 shrink-0 ml-1">{preset.val}</span>
+                <span className="font-mono font-bold text-sky-700 dark:text-sky-400 shrink-0 ml-1">{preset.val}</span>
               </button>
             ))}
           </div>
 
-          <div className="pt-1 border-t flex justify-between">
+          <div className="pt-1 border-t border-slate-200 dark:border-slate-700 flex justify-between">
             <button
+              type="button"
               onClick={onOpenFullModal}
-              className="w-full py-1 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded border border-gray-300 text-center"
+              className="w-full py-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded border border-slate-300 dark:border-slate-600 text-center"
             >
               Full Incline Friction Modal...
             </button>
@@ -412,43 +413,45 @@ const InlineSmartCalculator = ({
 
       {isRatio && (
         <div className="space-y-2">
-          <div className="text-[10px] text-gray-500 font-bold uppercase">Two-Stage Ratio (z2 / z1)</div>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase">Two-Stage Ratio (z2 / z1)</div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="text-[10px] text-gray-500 block">Driving Teeth (z1)</label>
+              <label className="text-[10px] text-slate-500 dark:text-slate-400 block">Driving Teeth (z1)</label>
               <input 
                 type="number" 
                 value={z1} 
                 onChange={e => setZ1(Math.max(1, Number(e.target.value)))}
-                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+                className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded px-1.5 py-0.5 text-xs font-mono"
               />
             </div>
             <div>
-              <label className="text-[10px] text-gray-500 block">Driven Teeth (z2)</label>
+              <label className="text-[10px] text-slate-500 dark:text-slate-400 block">Driven Teeth (z2)</label>
               <input 
                 type="number" 
                 value={z2} 
                 onChange={e => setZ2(Math.max(1, Number(e.target.value)))}
-                className="w-full border border-gray-300 rounded px-1.5 py-0.5 text-xs font-mono"
+                className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded px-1.5 py-0.5 text-xs font-mono"
               />
             </div>
           </div>
 
-          <div className="p-1.5 bg-blue-50 border border-blue-200 rounded flex justify-between items-center text-[11px]">
-            <span className="text-blue-800">Ratio:</span>
-            <span className="font-bold text-blue-900 font-mono text-sm">i = {calculatedRatio} : 1</span>
+          <div className="p-1.5 bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 rounded flex justify-between items-center text-[11px]">
+            <span className="text-sky-800 dark:text-sky-200">Ratio:</span>
+            <span className="font-bold text-sky-900 dark:text-sky-100 font-mono text-sm">i = {calculatedRatio} : 1</span>
           </div>
 
-          <div className="flex space-x-2 pt-1 border-t">
+          <div className="flex space-x-2 pt-1 border-t border-slate-200 dark:border-slate-700">
             <button
+              type="button"
               onClick={onOpenFullModal}
-              className="flex-1 py-1 text-[10px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded border border-gray-300 text-center"
+              className="flex-1 py-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded border border-slate-300 dark:border-slate-600 text-center"
             >
               Advanced Modal...
             </button>
             <button
+              type="button"
               onClick={() => onApply(String(calculatedRatio))}
-              className="flex-1 py-1 text-[10px] font-bold text-white bg-blue-600 hover:bg-blue-700 rounded text-center shadow-sm"
+              className="flex-1 py-1 text-[10px] font-bold text-white bg-sky-600 hover:bg-sky-700 rounded text-center shadow-sm"
             >
               Apply Ratio
             </button>
@@ -459,14 +462,14 @@ const InlineSmartCalculator = ({
   );
 };
 
-export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p: any) => void }) => {
+export const MechanismForm = ({ params, onUpdate }: { params: NodeParameters, onUpdate: (p: Record<string, unknown>) => void }) => {
+  const { t } = useI18n();
   const mechType = params.mechanismType || 'Ball Screw';
   const sections = MECHANISM_STRUCTURES[mechType] || MECHANISM_STRUCTURES['Ball Screw'];
   const [calculatorField, setCalculatorField] = useState<string | null>(null);
   const [inlineCalcField, setInlineCalcField] = useState<string | null>(null);
 
-  const handleChange = (key: string, value: any) => onUpdate({ [key]: value });
-  const handleOpenCalculator = (key: string) => setCalculatorField(key);
+  const handleChange = (key: string, value: string | number) => onUpdate({ [key]: value });
 
   const handleCalculatorAccept = (value: string) => {
     if (calculatorField) {
@@ -480,13 +483,13 @@ export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p:
   const isInertia = calculatorField && (calculatorField.toLowerCase().includes('inertia'));
 
   return (
-    <div className="h-full flex flex-col overflow-hidden bg-win-panel">
+    <div className="h-full flex flex-col overflow-hidden bg-white dark:bg-slate-900">
       <InertiaCalculatorModal 
         isOpen={!!calculatorField && !!isInertia} 
         onClose={() => setCalculatorField(null)} 
         onAccept={handleCalculatorAccept}
         title={`Inertia for ${calculatorField}`}
-        initialValue={calculatorField ? params[calculatorField] : '0'}
+        initialValue={calculatorField ? String(params[calculatorField] ?? '0') : '0'}
       />
 
       <TransmissionCalculatorModal
@@ -509,15 +512,15 @@ export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p:
         onClose={() => setCalculatorField(null)}
         onAccept={handleCalculatorAccept}
         title="Friction Coefficient Calculator"
-        initialValue={calculatorField ? params[calculatorField] : '0'}
+        initialValue={calculatorField ? String(params[calculatorField] ?? '0') : '0'}
       />
 
       {/* Top Visualizer Area */}
-      <div className="flex space-x-4 mb-4 shrink-0 h-[220px]">
-        <MechanismVisualizer type={mechType} angle={parseFloat(params.inclineAngle || 0)} />
-        <div className="w-[420px] bg-gray-50 border border-gray-300 p-3 rounded-sm shadow-sm shrink-0 flex flex-col justify-between">
+      <div className="flex flex-col lg:flex-row gap-4 mb-4 shrink-0 lg:h-[220px]">
+        <MechanismVisualizer type={mechType} angle={Number(params.inclineAngle) || 0} />
+        <div className="w-full lg:w-[340px] xl:w-[400px] bg-slate-50 dark:bg-slate-800/70 border border-slate-300 dark:border-slate-700 p-3 rounded-sm shadow-sm shrink-0 flex flex-col justify-between">
            <div>
-             <h4 className="text-[11px] font-bold text-gray-700 uppercase mb-2 border-b border-gray-200 pb-1">Mechanism Selector</h4>
+             <h4 className="text-[11px] font-bold text-slate-700 dark:text-slate-200 uppercase mb-2 border-b border-slate-200 dark:border-slate-700 pb-1">{t('mech.selector')}</h4>
              <div className="space-y-3">
                <InputGroup label="Select Type">
                   <Select 
@@ -527,35 +530,35 @@ export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p:
                     className="!h-7 !text-xs font-bold"
                   />
                </InputGroup>
-               <div className="p-2.5 bg-blue-50 border border-blue-100 rounded text-[10px] text-blue-800 leading-relaxed">
+               <div className="p-2.5 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 rounded text-[10px] text-sky-900 dark:text-sky-200 leading-relaxed">
                   <div className="font-bold uppercase mb-1 flex items-center"><Info size={12} className="mr-1"/> Automatic Dynamic Coupling</div>
                   Moving mass, slide mass, lead/diameter, and inclination angle are automatically converted into equivalent rotary inertia and static gravitational torques reflected to the motor shaft.
                </div>
              </div>
            </div>
-           <div className="text-[10px] text-gray-500 italic">
-             Use the calculator icons (<Calculator size={10} className="inline text-blue-600"/>) for geometric inertia, friction materials, and multi-stage transmission stages.
+           <div className="text-[10px] text-slate-500 dark:text-slate-400 italic">
+             Use the calculator icons (<Calculator size={10} className="inline text-sky-600 dark:text-sky-400"/>) for geometric inertia, friction materials, and multi-stage transmission stages.
            </div>
         </div>
       </div>
 
-      {/* Main Parameters Grid - 4 Columns */}
-      <div className="flex-1 overflow-x-auto overflow-y-auto custom-scrollbar">
-        <div className="grid grid-cols-4 gap-6 min-w-[1000px] p-1">
-          {sections.map((section) => (
-            <div key={section.section} className="flex flex-col space-y-1">
-              <div className="flex items-center space-x-2 mb-2 border-b border-gray-300 pb-0.5">
-                <h3 className="text-[11px] font-bold text-gray-800 uppercase tracking-tight">{section.section}</h3>
+      {/* Main Parameters Grid - Responsive Columns */}
+      <div className="flex-1 overflow-x-hidden overflow-y-auto custom-scrollbar">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 p-1">
+          {sections.map((section, sIdx) => (
+            <div key={section.section} className="flex flex-col space-y-1 min-w-0">
+              <div className="flex items-center space-x-2 mb-2 border-b border-slate-300 dark:border-slate-700 pb-0.5">
+                <h3 className="text-[11px] font-bold text-slate-800 dark:text-slate-100 uppercase tracking-tight">{section.section}</h3>
               </div>
               
               <div className="space-y-2">
                 {section.fields.map((field) => (
                   <div key={field.key} className="flex flex-col relative">
-                    <span className="text-[10px] font-semibold text-win-blue mb-0.5 flex justify-between items-center h-4">
+                    <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 mb-0.5 flex justify-between items-center h-4">
                       {field.label}
                     </span>
                     <UnitInput 
-                      value={params[field.key]} 
+                      value={params[field.key] as string | number | undefined} 
                       onChange={(val) => handleChange(field.key, val)}
                       type={field.unitType}
                       hasCalculator={field.hasCalculator}
@@ -571,6 +574,7 @@ export const MechanismForm = ({ params, onUpdate }: { params: any, onUpdate: (p:
                         fieldKey={field.key}
                         label={field.label}
                         initialValue={params[field.key]}
+                        align={sIdx === 0 ? 'left' : 'right'}
                         onApply={(val) => {
                           handleChange(field.key, val);
                           setInlineCalcField(null);

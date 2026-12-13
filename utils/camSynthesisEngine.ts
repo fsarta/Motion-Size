@@ -90,7 +90,7 @@ export function evaluateNormalizedMotionLaw(
   const clampU = Math.min(1, Math.max(0, u));
   const pi = Math.PI;
 
-  let s = 0, v = 0, a = 0, j = 0, snap = 0;
+  let s: number, v: number, a: number, j: number, snap: number;
 
   switch (law) {
     case 'Poly5': {
@@ -121,71 +121,82 @@ export function evaluateNormalizedMotionLaw(
       break;
     }
     case 'ModifiedSine': {
-      // VDI 2143 Modified Sine (combination of quarter-sines with smooth jerk)
+      // Standard VDI 2143 Modified Sine (C^3 continuous)
+      const c = pi / (4 + pi);
+      const A = 4 * pi * c;
+      const s1_8 = c * (1 / 8 - 1 / (4 * pi));
       if (clampU <= 0.125) {
         const phi = 4 * pi * clampU;
-        s = (pi / (4 + pi)) * (clampU - (1 / (4 * pi)) * Math.sin(phi));
-        v = (pi / (4 + pi)) * (1 - Math.cos(phi));
-        a = ((4 * pi * pi) / (4 + pi)) * Math.sin(phi);
-        j = ((16 * pi * pi * pi) / (4 + pi)) * Math.cos(phi);
-        snap = -((64 * Math.pow(pi, 4)) / (4 + pi)) * Math.sin(phi);
+        s = c * (clampU - Math.sin(phi) / (4 * pi));
+        v = c * (1 - Math.cos(phi));
+        a = A * Math.sin(phi);
+        j = 4 * pi * A * Math.cos(phi);
+        snap = -16 * pi * pi * A * Math.sin(phi);
       } else if (clampU <= 0.875) {
-        const phi = (4 * pi / 3) * (clampU - 0.125) + (pi / 4);
-        s = (1 / (4 + pi)) * (2 + pi * clampU - (9 / (4 * pi)) * Math.cos(phi));
-        v = (pi / (4 + pi)) * (1 + (3 / 4) * Math.sin(phi));
-        a = ((pi * pi) / (4 + pi)) * Math.cos(phi);
-        j = -((4 * Math.pow(pi, 3)) / (3 * (4 + pi))) * Math.sin(phi);
-        snap = -((16 * Math.pow(pi, 4)) / (9 * (4 + pi))) * Math.cos(phi);
+        const tau = clampU - 0.125;
+        const w = (4 * pi) / 3;
+        const psi = w * tau;
+        s = s1_8 + c * tau + ((9 * c) / (4 * pi)) * (1 - Math.cos(psi));
+        v = c * (1 + 3 * Math.sin(psi));
+        a = A * Math.cos(psi);
+        j = -A * w * Math.sin(psi);
+        snap = -A * w * w * Math.cos(psi);
       } else {
-        const phi = 4 * pi * (clampU - 0.75);
-        s = 1 - (pi / (4 + pi)) * ((1 - clampU) - (1 / (4 * pi)) * Math.sin(phi));
-        v = (pi / (4 + pi)) * (1 - Math.cos(phi));
-        a = -((4 * pi * pi) / (4 + pi)) * Math.sin(phi);
-        j = -((16 * pi * pi * pi) / (4 + pi)) * Math.cos(phi);
-        snap = ((64 * Math.pow(pi, 4)) / (4 + pi)) * Math.sin(phi);
+        const xi = 1 - clampU;
+        const phi = 4 * pi * xi;
+        s = 1 - c * (xi - Math.sin(phi) / (4 * pi));
+        v = c * (1 - Math.cos(phi));
+        a = -A * Math.sin(phi);
+        j = 4 * pi * A * Math.cos(phi);
+        snap = 16 * pi * pi * A * Math.sin(phi);
       }
       break;
     }
     case 'ModifiedTrapezoid': {
-      // Modified Trapezoid of Gutman: finite constant-acceleration zones connected by sines
+      // Standard VDI 2143 Modified Trapezoid (C^2 continuous)
+      const c = 2 / (pi + 2);
+      const A = 4 * pi * c;
+      const s1 = c * (1 / 8 - 1 / (4 * pi));
+      const v2 = c * (1 + pi);
+      const s2 = s1 + c / 4 + A / 32;
+      const s3 = 1 - s2;
       if (clampU <= 0.125) {
         const phi = 4 * pi * clampU;
-        s = (1 / (1 + 2 / pi)) * ((clampU) - (1 / (4 * pi)) * Math.sin(phi));
-        v = (1 / (1 + 2 / pi)) * (1 - Math.cos(phi));
-        a = (4 * pi / (1 + 2 / pi)) * Math.sin(phi);
-        j = (16 * pi * pi / (1 + 2 / pi)) * Math.cos(phi);
-        snap = -64 * Math.pow(pi, 3) * Math.sin(phi) / (1 + 2 / pi);
+        s = c * (clampU - Math.sin(phi) / (4 * pi));
+        v = c * (1 - Math.cos(phi));
+        a = A * Math.sin(phi);
+        j = 4 * pi * A * Math.cos(phi);
+        snap = -16 * pi * pi * A * Math.sin(phi);
       } else if (clampU <= 0.375) {
-        const t1 = clampU - 0.125;
-        const v0 = (1 / (1 + 2 / pi));
-        const aMax = (4 * pi / (1 + 2 / pi));
-        s = (1 / (1 + 2 / pi)) * (0.125 - 1 / (4 * pi)) + v0 * t1 + 0.5 * aMax * t1 * t1;
-        v = v0 + aMax * t1;
-        a = aMax;
+        const tau = clampU - 0.125;
+        s = s1 + c * tau + 0.5 * A * tau * tau;
+        v = c + A * tau;
+        a = A;
         j = 0;
         snap = 0;
       } else if (clampU <= 0.625) {
-        const phi = 4 * pi * (clampU - 0.25);
-        s = 0.5 + (1 / (1 + 2 / pi)) * ((clampU - 0.5) + (1 / (4 * pi)) * Math.sin(phi));
-        v = (1 / (1 + 2 / pi)) * (1 + Math.cos(phi));
-        a = -(4 * pi / (1 + 2 / pi)) * Math.sin(phi);
-        j = -(16 * pi * pi / (1 + 2 / pi)) * Math.cos(phi);
-        snap = 64 * Math.pow(pi, 3) * Math.sin(phi) / (1 + 2 / pi);
+        const tau = clampU - 0.375;
+        const phi = 4 * pi * tau;
+        s = s2 + v2 * tau + (c / (4 * pi)) * (1 - Math.cos(phi));
+        v = v2 + c * Math.sin(phi);
+        a = A * Math.cos(phi);
+        j = -4 * pi * A * Math.sin(phi);
+        snap = -16 * pi * pi * A * Math.cos(phi);
       } else if (clampU <= 0.875) {
-        const t2 = clampU - 0.625;
-        const aMax = (4 * pi / (1 + 2 / pi));
-        a = -aMax;
-        v = (1 / (1 + 2 / pi)) - aMax * t2;
-        s = 0.5 + (1 / (1 + 2 / pi)) * 0.125 + (1 / (1 + 2 / pi)) * t2 - 0.5 * aMax * t2 * t2;
+        const tau = clampU - 0.625;
+        s = s3 + v2 * tau - 0.5 * A * tau * tau;
+        v = v2 - A * tau;
+        a = -A;
         j = 0;
         snap = 0;
       } else {
-        const phi = 4 * pi * (clampU - 0.75);
-        s = 1 - (1 / (1 + 2 / pi)) * ((1 - clampU) - (1 / (4 * pi)) * Math.sin(phi));
-        v = (1 / (1 + 2 / pi)) * (1 - Math.cos(phi));
-        a = -(4 * pi / (1 + 2 / pi)) * Math.sin(phi);
-        j = -(16 * pi * pi / (1 + 2 / pi)) * Math.cos(phi);
-        snap = 64 * Math.pow(pi, 3) * Math.sin(phi) / (1 + 2 / pi);
+        const xi = 1 - clampU;
+        const phi = 4 * pi * xi;
+        s = 1 - c * (xi - Math.sin(phi) / (4 * pi));
+        v = c * (1 - Math.cos(phi));
+        a = -A * Math.sin(phi);
+        j = 4 * pi * A * Math.cos(phi);
+        snap = 16 * pi * pi * A * Math.sin(phi);
       }
       break;
     }
@@ -218,6 +229,7 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
     armLengthMm = 120,
     centerDistanceMm = 150,
     initialAngleDeg = 45,
+    drumRadiusMm = baseRadiusMm,
     faceWidthMm = 18.0,
     camRpm,
     movingMassKg,
@@ -254,8 +266,8 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
     // 120 - 180°: Dwell high
     // 180 - 300°: Return (fall)
     // 300 - 360°: Dwell low
-    let sNorm = 0, vNorm = 0, aNorm = 0, jNorm = 0, snapNorm = 0;
-    let betaRad = 1.0;
+    let sNorm: number, vNorm: number, aNorm: number, jNorm: number, snapNorm: number;
+    let betaRad: number;
 
     if (thetaDeg < 120) {
       betaRad = (120 * Math.PI) / 180;
@@ -293,65 +305,101 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
     const snapMPerS4 = ((snapNorm * strokeMm / Math.pow(betaRad, 4)) * Math.pow(omegaCamRadS, 4)) / 1000;
 
     // Geometric Kinematics: Pressure angle alpha & Radius of curvature rho
-    let pressureAngleRad = 0;
-    let rhoCenterMm = 0;
-    let rPitchCenter = baseRadiusMm + s;
+    let pressureAngleRad: number;
+    let rhoCenterMm: number; // Signed curvature radius (+ convex, - concave)
+    const rPitchCenter = baseRadiusMm + s;
 
-    let rollerCenterX = 0;
-    let rollerCenterY = 0;
-    let profileSurfaceX = 0;
-    let profileSurfaceY = 0;
+    let rollerCenterX: number;
+    let rollerCenterY: number;
+    let profileSurfaceX: number;
+    let profileSurfaceY: number;
+    let conjugateSurfaceX: number | undefined;
+    let conjugateSurfaceY: number | undefined;
 
     if (camType === 'planar_offset') {
       const e = offsetMm;
       const s0 = Math.sqrt(Math.max(1, baseRadiusMm * baseRadiusMm - e * e));
-      const rCenter = Math.sqrt((s0 + s) * (s0 + s) + e * e);
-      rPitchCenter = rCenter;
-      
-      pressureAngleRad = Math.atan(Math.abs(sPrime - e) / Math.max(1, s0 + s));
-      
-      const phi = thetaRad + Math.atan(e / Math.max(1, s0 + s));
+      const y = s0 + s;
+      const signedAlpha = Math.atan((sPrime - e) / Math.max(1, y));
+      pressureAngleRad = Math.abs(signedAlpha);
+
+      const phi = thetaRad + Math.atan(e / Math.max(1, y));
+      const rCenter = Math.sqrt(y * y + e * e);
       rollerCenterX = rCenter * Math.cos(phi);
       rollerCenterY = rCenter * Math.sin(phi);
 
-      // Normal offset differential envelope
-      const denRho = Math.pow((s0 + s) * (s0 + s) + (sPrime - e) * (sPrime - e), 1.5);
-      const numRho = (s0 + s) * (s0 + s) + (sPrime - e) * (sPrime - e) + (s0 + s) * sDoublePrime - 2 * (sPrime - e) * sPrime;
-      rhoCenterMm = Math.abs(denRho / Math.max(1e-4, numRho));
+      const numRho = Math.pow(y * y + (sPrime - e) * (sPrime - e), 1.5);
+      const denRho = y * y + (sPrime - e) * (2 * sPrime - e) - y * sDoublePrime;
+      rhoCenterMm = Math.abs(denRho) > 1e-4 ? numRho / denRho : (denRho >= 0 ? 1e6 : -1e6);
 
-      // Normal unit vector
-      const nx = Math.cos(phi + pressureAngleRad);
-      const ny = Math.sin(phi + pressureAngleRad);
-      profileSurfaceX = rollerCenterX - rollerRadiusMm * nx;
-      profileSurfaceY = rollerCenterY - rollerRadiusMm * ny;
+      const normAng = thetaRad - signedAlpha;
+      profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
+      profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
     } else if (camType === 'planar_flat_faced') {
-      // Flat-faced follower: contact point shifts tangentially by sPrime
-      pressureAngleRad = 0; // Always 0 deg normal to flat plate!
+      pressureAngleRad = 0; // Always normal to flat plate
       rhoCenterMm = baseRadiusMm + s + sDoublePrime;
-      
-      // Pitch coords
+
       rollerCenterX = (baseRadiusMm + s) * Math.cos(thetaRad) - sPrime * Math.sin(thetaRad);
       rollerCenterY = (baseRadiusMm + s) * Math.sin(thetaRad) + sPrime * Math.cos(thetaRad);
 
       profileSurfaceX = rollerCenterX;
       profileSurfaceY = rollerCenterY;
-    } else {
-      // Standard radial roller follower (planar_radial)
-      pressureAngleRad = Math.atan(Math.abs(sPrime) / Math.max(1, rPitchCenter));
-      
-      rollerCenterX = rPitchCenter * Math.cos(thetaRad);
-      rollerCenterY = rPitchCenter * Math.sin(thetaRad);
+    } else if (camType === 'planar_oscillating') {
+      const L = Math.max(20, armLengthMm);
+      const A = Math.max(L + 10, centerDistanceMm);
+      const psi0Rad = (initialAngleDeg * Math.PI) / 180;
+      const psiRad = psi0Rad + (s / L);
+      const psiPrime = sPrime / L;
+      const psiDoublePrime = sDoublePrime / L;
 
-      // Classical analytical radius of curvature of roller pitch curve:
-      // rho = [ r^2 + (r')^2 ]^(3/2) / [ r^2 + 2(r')^2 - r * r'' ]
-      const num = Math.pow(rPitchCenter * rPitchCenter + sPrime * sPrime, 1.5);
-      const den = rPitchCenter * rPitchCenter + 2 * sPrime * sPrime - rPitchCenter * sDoublePrime;
-      rhoCenterMm = Math.abs(num / Math.max(1e-4, den));
+      rollerCenterX = A * Math.cos(thetaRad) - L * Math.cos(thetaRad + psiRad);
+      rollerCenterY = A * Math.sin(thetaRad) - L * Math.sin(thetaRad + psiRad);
 
-      // Surface normal offsetting
+      const denomOsc = Math.max(1e-3, A * Math.sin(psiRad));
+      pressureAngleRad = Math.min(Math.PI * 0.45, Math.abs(Math.atan((L * (1 + psiPrime) - A * Math.cos(psiRad)) / denomOsc)));
+
+      const rOsc = Math.sqrt(A * A + L * L - 2 * A * L * Math.cos(psiRad));
+      const dAngle = thetaRad + Math.atan2(-L * Math.sin(psiRad), A - L * Math.cos(psiRad));
+      const numRho = Math.pow(rOsc * rOsc + sPrime * sPrime, 1.5);
+      const denRho = rOsc * rOsc + 2 * sPrime * sPrime - rOsc * L * psiDoublePrime;
+      rhoCenterMm = Math.abs(denRho) > 1e-4 ? numRho / denRho : (denRho >= 0 ? 1e6 : -1e6);
+
+      const normAng = dAngle - Math.sign(sPrime || 1) * pressureAngleRad * 0.5;
+      profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
+      profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
+    } else if (camType === 'cylindrical_barrel') {
+      const rDrum = Math.max(15, drumRadiusMm);
+      pressureAngleRad = Math.atan(Math.abs(sPrime) / rDrum);
+      const rEquiv = rDrum + s * 0.6;
+      rollerCenterX = rEquiv * Math.cos(thetaRad);
+      rollerCenterY = rEquiv * Math.sin(thetaRad);
+      const dsDtheta = sPrime / rDrum;
+      const d2sDtheta2 = sDoublePrime / rDrum;
+      const numRho = Math.pow(1 + dsDtheta * dsDtheta, 1.5) * rDrum;
+      const denRho = Math.max(1e-4, Math.abs(d2sDtheta2));
+      rhoCenterMm = d2sDtheta2 === 0 ? 1e6 : numRho / denRho;
+
       const normAng = thetaRad - Math.sign(sPrime) * pressureAngleRad;
       profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
       profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
+    } else {
+      pressureAngleRad = Math.atan(Math.abs(sPrime) / Math.max(1, rPitchCenter));
+
+      rollerCenterX = rPitchCenter * Math.cos(thetaRad);
+      rollerCenterY = rPitchCenter * Math.sin(thetaRad);
+
+      const num = Math.pow(rPitchCenter * rPitchCenter + sPrime * sPrime, 1.5);
+      const den = rPitchCenter * rPitchCenter + 2 * sPrime * sPrime - rPitchCenter * sDoublePrime;
+      rhoCenterMm = Math.abs(den) > 1e-4 ? num / den : (den >= 0 ? 1e6 : -1e6);
+
+      const normAng = thetaRad - Math.sign(sPrime) * pressureAngleRad;
+      profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
+      profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
+
+      if (camType === 'conjugate_double_track') {
+        conjugateSurfaceX = rollerCenterX + (rollerRadiusMm + 0.05) * Math.cos(normAng);
+        conjugateSurfaceY = rollerCenterY + (rollerRadiusMm + 0.05) * Math.sin(normAng);
+      }
     }
 
     const pressureAngleDeg = (pressureAngleRad * 180) / Math.PI;
@@ -359,31 +407,39 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
       maxPressureAngleDeg = pressureAngleDeg;
     }
 
-    const profileCurvatureMm = rhoCenterMm - rollerRadiusMm;
-    if (profileCurvatureMm < minRadiusOfCurvatureMm) {
-      minRadiusOfCurvatureMm = profileCurvatureMm;
+    const isFlatFaced = camType === 'planar_flat_faced';
+    const profileCurvatureMm = isFlatFaced
+      ? rhoCenterMm
+      : (rhoCenterMm >= 0 ? rhoCenterMm - rollerRadiusMm : rhoCenterMm + rollerRadiusMm);
+    const absCurvature = Math.abs(profileCurvatureMm);
+    if (absCurvature < minRadiusOfCurvatureMm) {
+      minRadiusOfCurvatureMm = absCurvature;
     }
 
-    const isUndercut = rhoCenterMm <= rollerRadiusMm || profileCurvatureMm <= 0.1;
+    const isUndercut = isFlatFaced
+      ? rhoCenterMm <= 0.1
+      : (rhoCenterMm > 0 && rhoCenterMm <= rollerRadiusMm) || (rhoCenterMm > 0 && profileCurvatureMm <= 0.1);
     if (isUndercut && !hasUndercutting) {
       hasUndercutting = true;
       undercuttingAngleDeg = Math.round(thetaDeg);
     }
 
     // Kinetostatics & Hertzian Contact Pressure
-    // F_inertia = m * a(t)
     const inertialForceN = movingMassKg * accelMPerS2;
-    // F_spring = F_preload + k * s
-    const springForceN = springPreloadN + (springStiffnessNPerMm * s);
-    // Dynamic normal force: must stay > 0 to guarantee continuous contact!
-    const netContactDirectionForce = springForceN + inertialForceN; // upward motion decelerating reduces contact
+    const springForceN = springPreloadN + springStiffnessNPerMm * s;
+    const netContactDirectionForce = springForceN + inertialForceN;
     const normalContactForceN = Math.max(0, netContactDirectionForce / Math.max(0.1, Math.cos(pressureAngleRad)));
-    const isContactLost = netContactDirectionForce <= 5.0; // Contact separation threshold
+    const isContactLost = netContactDirectionForce <= 5.0;
     if (isContactLost) isFollowerContactSafe = false;
 
-    // Hertz contact stress: cylinder on cylinder
-    // 1/Re = 1/R_roller + 1/rho_profile
-    const invRe = (1 / Math.max(1, rollerRadiusMm)) + (1 / Math.max(2, profileCurvatureMm));
+    let invRe: number;
+    if (isFlatFaced) {
+      invRe = 1 / Math.max(2, Math.abs(rhoCenterMm));
+    } else if (profileCurvatureMm < 0) {
+      invRe = Math.max(0.005, (1 / Math.max(1, rollerRadiusMm)) - (1 / Math.max(rollerRadiusMm + 1, Math.abs(profileCurvatureMm))));
+    } else {
+      invRe = (1 / Math.max(1, rollerRadiusMm)) + (1 / Math.max(2, profileCurvatureMm));
+    }
     const hertzianStressMpa = Math.round(
       Math.sqrt(Math.max(0, (normalContactForceN / (Math.PI * faceWidthMm)) * invRe * E_star))
     );
@@ -391,9 +447,10 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
       maxHertzianStressMpa = hertzianStressMpa;
     }
 
-    // Conjugate surface coordinate (opposing track with 0.05 mm slack clearance)
-    const conjugateSurfaceX = rollerCenterX + (rollerRadiusMm + 0.05) * Math.cos(thetaRad);
-    const conjugateSurfaceY = rollerCenterY + (rollerRadiusMm + 0.05) * Math.sin(thetaRad);
+    if (conjugateSurfaceX === undefined || conjugateSurfaceY === undefined) {
+      conjugateSurfaceX = rollerCenterX + (rollerRadiusMm + 0.05) * Math.cos(thetaRad);
+      conjugateSurfaceY = rollerCenterY + (rollerRadiusMm + 0.05) * Math.sin(thetaRad);
+    }
 
     points.push({
       masterThetaDeg: parseFloat(thetaDeg.toFixed(1)),
@@ -428,12 +485,13 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
   const isPressureAngleSafe = maxPressureAngleDeg <= maxAllowedAlpha;
   const pittingSafetyFactor = parseFloat((permissibleStressMpa / Math.max(1, maxHertzianStressMpa)).toFixed(2));
 
-  // Roller bearing fatigue life ISO 281
-  const avgNormalForceN = points.reduce((acc, p) => acc + p.normalContactForceN, 0) / points.length;
+  // Roller bearing fatigue life ISO 281 using cubic-power equivalent load (p = 10/3 for needle/roller followers)
+  const meanPow = points.reduce((acc, p) => acc + Math.pow(p.normalContactForceN, 10 / 3), 0) / points.length;
+  const eqNormalForceN = Math.pow(meanPow, 3 / 10);
   const bearingRatingC = 14500; // typical dynamic capacity N for 30mm cam follower
   const rollerRpm = camRpm * (baseRadiusMm / Math.max(5, rollerRadiusMm));
   const rollerBearingL10h = Math.round(
-    (1e6 / (60 * Math.max(10, rollerRpm))) * Math.pow(bearingRatingC / Math.max(100, avgNormalForceN), 10 / 3)
+    (1e6 / (60 * Math.max(10, rollerRpm))) * Math.pow(bearingRatingC / Math.max(100, eqNormalForceN), 10 / 3)
   );
 
   // Recommended base radius to keep alpha <= 30 deg:

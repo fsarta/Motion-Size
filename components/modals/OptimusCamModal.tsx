@@ -1,25 +1,21 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  X,
   Cog,
   Activity,
-  Layers,
   Zap,
   Download,
   Copy,
   CheckCircle2,
   AlertTriangle,
-  Play,
   RotateCw,
-  SlidersHorizontal,
   Compass,
   FileCode,
-  ShieldCheck,
-  Check
+  Check,
+  Save
 } from 'lucide-react';
+import { TreeNode, CamSector } from '../../types';
 import {
   synthesizeCamProfile,
-  type CamSynthesisParameters,
   type CamSynthesisResult,
   type CamType
 } from '../../utils/camSynthesisEngine';
@@ -32,7 +28,6 @@ import {
 import {
   solveFourBarKinematics,
   synthesizeLinkageForTarget,
-  type FourBarParameters,
   type LinkageAnalysisResult
 } from '../../utils/linkageSolver';
 import {
@@ -47,13 +42,31 @@ import {
   generateTwinCatCamXml,
   generateSiemensToCamXml
 } from '../../utils/cadCamPostProcessor';
+import { evaluatePowerGroupBus } from '../../utils/motionSimulation';
+import { useProjectStore } from '../../store/useProjectStore';
+import { useToast } from '../ui/Toast';
+import { ModalShell } from '../ui/ModalShell';
+import { InteractiveChart } from '../ui/InteractiveChart';
+
+type CamLawOption = 'Poly5' | 'Poly7' | 'Cycloidal' | 'ModifiedSine' | 'ModifiedTrapezoid';
+type ExportDialect = 'step' | 'iges' | 'gcode_iso' | 'gcode_siemens' | 'gcode_heidenhain' | 'twincat_xml' | 'siemens_xml';
 
 interface OptimusCamModalProps {
   isOpen: boolean;
   onClose: () => void;
+  data?: TreeNode[];
 }
 
-export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClose }) => {
+export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClose, data }) => {
+  const { camTables, addCamTable, updateCamTable } = useProjectStore();
+  const toast = useToast();
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
   // Navigation Tabs
   const [activeTab, setActiveTab] = useState<
     'cam_synthesis' | 'linkage_dae' | 'spectral_shaping' | 'dc_bus_optimizer' | 'cad_cam_export'
@@ -69,7 +82,7 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
   const [movingMassKg, setMovingMassKg] = useState<number>(3.0);
   const [springPreloadN, setSpringPreloadN] = useState<number>(180);
   const [springStiffnessNPerMm, setSpringStiffnessNPerMm] = useState<number>(12);
-  const [lawType, setLawType] = useState<'Poly5' | 'Poly7' | 'Cycloidal' | 'ModifiedSine' | 'ModifiedTrapezoid'>('Poly5');
+  const [lawType, setLawType] = useState<CamLawOption>('Poly5');
   const [camAngleScrub, setCamAngleScrub] = useState<number>(45);
 
   const camResult: CamSynthesisResult = useMemo(() => {
@@ -112,8 +125,11 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
   const [rockerLengthMm, setRockerLengthMm] = useState<number>(110);
   const [groundLengthMm, setGroundLengthMm] = useState<number>(190);
   const [linkageAngleScrub, setLinkageAngleScrub] = useState<number>(60);
+  const [targetReachMm, setTargetReachMm] = useState<number>(150);
+  const [targetLiftMm, setTargetLiftMm] = useState<number>(120);
 
-  const linkageResult: LinkageAnalysisResult = useMemo(() => {
+  const linkageResult: LinkageAnalysisResult | null = useMemo(() => {
+    if (!isOpen || activeTab !== 'linkage_dae') return null;
     return solveFourBarKinematics({
       crankLengthMm,
       couplerLengthMm,
@@ -121,9 +137,10 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
       groundLengthMm,
       crankRpm: camRpm
     });
-  }, [crankLengthMm, couplerLengthMm, rockerLengthMm, groundLengthMm, camRpm]);
+  }, [isOpen, activeTab, crankLengthMm, couplerLengthMm, rockerLengthMm, groundLengthMm, camRpm]);
 
   const activeLinkagePoint = useMemo(() => {
+    if (!linkageResult) return null;
     const idx = Math.min(Math.max(0, Math.round(linkageAngleScrub)), linkageResult.points.length - 1);
     return linkageResult.points[idx] || linkageResult.points[0];
   }, [linkageResult, linkageAngleScrub]);
@@ -134,23 +151,42 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
   const [shaperType, setShaperType] = useState<'ZV' | 'ZVD'>('ZVD');
 
   const fftSpectrum: FftSpectrumPoint[] = useMemo(() => {
-    const accelSignal = camResult.points.map(p => p.accelMPerS2);
-    const samplingRate = (360 * camRpm) / 60; // Hz
+    if (!isOpen || activeTab !== 'spectral_shaping') return [];
+    const accelSignal = camResult.points.map((p) => p.accelMPerS2);
+    const samplingRate = (360 * camRpm) / 60;
     return computeFftSpectrum(accelSignal, samplingRate);
-  }, [camResult, camRpm]);
+  }, [isOpen, activeTab, camResult, camRpm]);
 
-  const inputShaperResult: InputShaperResult = useMemo(() => {
-    const rawPoints = camResult.points.slice(0, 150).map((p, idx) => ({
+  const inputShaperResult: InputShaperResult | null = useMemo(() => {
+    if (!isOpen || activeTab !== 'spectral_shaping') return null;
+    const rawPoints = camResult.points.slice(0, 150).map((p) => ({
       t: (p.masterThetaDeg / 360) * (60 / camRpm),
       pos: p.sMm,
       vel: p.velocityMmS,
       acc: p.accelMPerS2
     }));
     return generateInputShapedProfile(rawPoints, naturalFreqHz, dampingRatio, shaperType);
-  }, [camResult, camRpm, naturalFreqHz, dampingRatio, shaperType]);
+  }, [isOpen, activeTab, camResult, camRpm, naturalFreqHz, dampingRatio, shaperType]);
 
   // --- TAB 4: Common DC Bus Optimizer State ---
-  const dcBusResult: DcBusOptimizationSummary = useMemo(() => {
+  const dcBusResult: DcBusOptimizationSummary | null = useMemo(() => {
+    if (!isOpen || activeTab !== 'dc_bus_optimizer') return null;
+
+    // Use real project power group axes when available
+    const firstGroup = data?.find((n) => n.type === 'group' && (n.children?.length ?? 0) >= 2);
+    if (firstGroup && data) {
+      const busEval = evaluatePowerGroupBus(firstGroup, data, camTables);
+      if (busEval.evaluations.length >= 2) {
+        const realProfiles: AxisPowerProfile[] = busEval.evaluations.map((ev) => ({
+          axisId: ev.axisId,
+          axisName: ev.axisLabel,
+          timeSec: ev.electricalPower.timePoints,
+          powerKw: ev.electricalPower.powerWatts.map((w) => w / 1000)
+        }));
+        return optimizeDcBusKinematicPhases(realProfiles, busEval.cycleTimeSec, 4000);
+      }
+    }
+
     const cycleTime = 60 / camRpm;
     const numPts = 60;
     const tGrid: number[] = [];
@@ -162,11 +198,8 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
       const t = (i / numPts) * cycleTime;
       tGrid.push(t);
       const angleRad = (2 * Math.PI * t) / cycleTime;
-      // Main cam axis
       p1.push(Math.sin(angleRad) * 12.5 - Math.cos(2 * angleRad) * 4);
-      // Secondary feeder axis
       p2.push(Math.cos(angleRad) * 8.0 + Math.sin(3 * angleRad) * 2);
-      // Ejector axis
       p3.push(Math.sin(2 * angleRad) * 6.5);
     }
 
@@ -177,14 +210,15 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
     ];
 
     return optimizeDcBusKinematicPhases(profiles, cycleTime, 4000);
-  }, [camRpm]);
+  }, [isOpen, activeTab, camRpm, data, camTables]);
 
   // --- TAB 5: CAD/CAM/PLC Export State ---
-  const [exportDialect, setExportDialect] = useState<'step' | 'iges' | 'gcode_iso' | 'gcode_siemens' | 'gcode_heidenhain' | 'twincat_xml' | 'siemens_xml'>('step');
+  const [exportDialect, setExportDialect] = useState<ExportDialect>('step');
   const [copiedNotification, setCopiedNotification] = useState<boolean>(false);
 
   const exportContent = useMemo(() => {
-    const pts = camResult.points.map(p => ({ x: p.profileSurfaceX, y: p.profileSurfaceY }));
+    if (!isOpen || activeTab !== 'cad_cam_export') return '';
+    const pts = camResult.points.map((p) => ({ x: p.profileSurfaceX, y: p.profileSurfaceY }));
     switch (exportDialect) {
       case 'step':
         return generateStepAp242Cam(pts, 'Optimus_Cam_3D');
@@ -202,12 +236,42 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
       default:
         return generateCncGCode(pts, 'Cam_ISO', { dialect: 'iso_standard' });
     }
-  }, [camResult, exportDialect]);
+  }, [isOpen, activeTab, camResult, exportDialect]);
+
+  const handleSaveCamToProject = () => {
+    const tableName = `OptimusCam_${lawType}_${strokeMm}mm`;
+    const mappedLaw =
+      lawType === 'ModifiedSine'
+        ? 'Modified Sine'
+        : lawType === 'ModifiedTrapezoid'
+          ? 'Modified Trapezoid'
+          : lawType;
+
+    const sectors: CamSector[] = [
+      { id: 'opt-rise', masterStart: 0, masterEnd: 120, slaveStart: 0, slaveEnd: strokeMm, law: mappedLaw },
+      { id: 'opt-dwell1', masterStart: 120, masterEnd: 180, slaveStart: strokeMm, slaveEnd: strokeMm, law: 'Straight Line' },
+      { id: 'opt-ret', masterStart: 180, masterEnd: 300, slaveStart: strokeMm, slaveEnd: 0, law: mappedLaw },
+      { id: 'opt-dwell2', masterStart: 300, masterEnd: 360, slaveStart: 0, slaveEnd: 0, law: 'Straight Line' }
+    ];
+
+    const existing = camTables.find((t) => t.name === tableName);
+    if (existing) {
+      updateCamTable(existing.id, { ...existing, masterRange: 360, sectors });
+    } else {
+      addCamTable(tableName);
+      const created = useProjectStore.getState().camTables.find((t) => t.name === tableName);
+      if (created) {
+        updateCamTable(created.id, { ...created, masterRange: 360, sectors });
+      }
+    }
+    toast.success(`Saved cam "${tableName}" to Project CamTables`);
+  };
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(exportContent);
     setCopiedNotification(true);
-    setTimeout(() => setCopiedNotification(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedNotification(false), 2000);
   };
 
   const handleDownloadFile = () => {
@@ -232,46 +296,38 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
     a.href = url;
     a.download = filename;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 overflow-hidden font-sans text-xs">
-      <div className="bg-white rounded-lg shadow-2xl border border-slate-300 w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden">
-        
-        {/* Top Header */}
-        <div className="bg-slate-900 text-white px-5 py-3 flex justify-between items-center border-b border-slate-700 select-none">
-          <div className="flex items-center space-x-3">
-            <div className="p-1.5 bg-indigo-600 rounded text-white shadow">
-              <Cog className="w-5 h-5 animate-[spin_10s_linear_infinite]" />
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="font-bold text-sm tracking-wide text-white">OPTIMUS-CAM® Professional Workbench</span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/30 text-indigo-300 border border-indigo-400/30">
-                  VDI 2143 & DAE Kinematics
-                </span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                  Nolte Leapfrog Suite
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-300">
-                Analytical Cam Synthesis, 4-Bar Mechanism Kinematics, Elastodynamics, Common DC Bus Phase Optimization & Multi-CAD/CNC Export
-              </p>
-            </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="OPTIMUS-CAM® Professional Workbench"
+      subtitle="Analytical Cam Synthesis, 4-Bar DAE Kinematics, Elastodynamics, DC Bus Optimizer & CAD/CNC Post-Processor"
+      icon={<Cog size={18} className="animate-[spin_12s_linear_infinite]" />}
+      iconBgClass="bg-indigo-600 text-white"
+      maxWidthClass="max-w-6xl"
+      heightClass="h-[92vh]"
+      bodyClassName="flex-1 flex flex-col overflow-hidden p-0"
+      footer={
+        <div className="flex justify-between items-center w-full text-xs text-slate-600 dark:text-slate-300">
+          <div className="flex items-center space-x-2">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">OPTIMUS-CAM® Engine:</span>
+            <span>Planar, Barrel & Conjugate • VDI 2143 • ZVD Shaping • Common DC Bus</span>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors"
+            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-medium rounded shadow-xs"
           >
-            <X className="w-5 h-5" />
+            Close Workbench
           </button>
         </div>
-
-        {/* Tab Strip */}
-        <div className="bg-slate-800 border-b border-slate-700 flex px-4 space-x-2 select-none">
+      }
+    >
+      {/* Tab Strip */}
+      <div className="bg-slate-800 border-b border-slate-700 flex flex-wrap px-4 gap-1 select-none shrink-0">
           <button
             onClick={() => setActiveTab('cam_synthesis')}
             className={`py-2 px-3 text-xs font-medium border-b-2 flex items-center space-x-2 transition-colors ${
@@ -334,26 +390,26 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
         </div>
 
         {/* Tab Body */}
-        <div className="flex-1 overflow-y-auto bg-slate-50 p-4">
+        <div className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 text-slate-800 dark:text-slate-100">
           
           {/* TAB 1: Cam Synthesis */}
           {activeTab === 'cam_synthesis' && (
             <div className="grid grid-cols-12 gap-4">
               
               {/* Left Control Panel */}
-              <div className="col-span-4 bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3.5">
-                <div className="font-semibold text-slate-800 pb-1.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="col-span-4 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm space-y-3.5">
+                <div className="font-semibold text-slate-800 dark:text-slate-100 pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
                   <span>Cam Geometric Parameters</span>
-                  <span className="text-[10px] text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded font-mono">VDI 2143-1</span>
+                  <span className="text-[10px] text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.5 rounded font-mono">VDI 2143-1</span>
                 </div>
 
                 <div className="space-y-2">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Cam Mechanism Architecture</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">Cam Mechanism Architecture</label>
                     <select
                       value={camType}
                       onChange={e => setCamType(e.target.value as CamType)}
-                      className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs focus:ring-1 focus:ring-indigo-500"
+                      className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs focus:ring-1 focus:ring-indigo-500"
                     >
                       <option value="planar_radial">Planar Radial Roller Follower</option>
                       <option value="planar_offset">Planar Offset Roller Follower</option>
@@ -365,11 +421,11 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700 mb-1">VDI 2143 Motion Law</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">VDI 2143 Motion Law</label>
                     <select
                       value={lawType}
-                      onChange={e => setLawType(e.target.value as any)}
-                      className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs focus:ring-1 focus:ring-indigo-500"
+                      onChange={e => setLawType(e.target.value as CamLawOption)}
+                      className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs focus:ring-1 focus:ring-indigo-500"
                     >
                       <option value="Poly5">Polynomial 5th Degree (Poly5) - C2 continuous</option>
                       <option value="Poly7">Polynomial 7th Degree (Poly7) - C3 continuous (Zero Snap)</option>
@@ -381,86 +437,86 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700">Base Radius R_b (mm)</label>
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Base Radius R_b (mm)</label>
                       <input
                         type="number"
                         value={baseRadiusMm}
                         onChange={e => setBaseRadiusMm(Math.max(10, parseFloat(e.target.value) || 10))}
-                        className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                        className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700">Roller Radius R_r (mm)</label>
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Roller Radius R_r (mm)</label>
                       <input
                         type="number"
                         value={rollerRadiusMm}
                         onChange={e => setRollerRadiusMm(Math.max(2, parseFloat(e.target.value) || 2))}
-                        className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                        className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700">Total Lift / Stroke h (mm)</label>
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Total Lift / Stroke h (mm)</label>
                       <input
                         type="number"
                         value={strokeMm}
                         onChange={e => setStrokeMm(Math.max(1, parseFloat(e.target.value) || 1))}
-                        className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                        className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700">Cam Speed (RPM)</label>
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Cam Speed (RPM)</label>
                       <input
                         type="number"
                         value={camRpm}
                         onChange={e => setCamRpm(Math.max(1, parseFloat(e.target.value) || 1))}
-                        className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                        className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                       />
                     </div>
                   </div>
 
                   {camType === 'planar_offset' && (
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700">Follower Offset / Eccentricity e (mm)</label>
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Follower Offset / Eccentricity e (mm)</label>
                       <input
                         type="number"
                         value={offsetMm}
                         onChange={e => setOffsetMm(parseFloat(e.target.value) || 0)}
-                        className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                        className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                       />
                     </div>
                   )}
 
-                  <div className="pt-2 border-t border-slate-200">
-                    <span className="font-medium text-slate-700 block mb-1">Kinetostatics & Hertz Preload</span>
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                    <span className="font-medium text-slate-700 dark:text-slate-300 block mb-1">Kinetostatics & Hertz Preload</span>
                     <div className="grid grid-cols-3 gap-1.5">
                       <div>
-                        <label className="block text-[10px] text-slate-600">Mass (kg)</label>
+                        <label className="block text-[10px] text-slate-600 dark:text-slate-400">Mass (kg)</label>
                         <input
                           type="number"
                           value={movingMassKg}
                           onChange={e => setMovingMassKg(Math.max(0.1, parseFloat(e.target.value) || 0.1))}
-                          className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5 text-xs"
+                          className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-xs text-slate-800 dark:text-slate-100"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-slate-600">Spring F_0 (N)</label>
+                        <label className="block text-[10px] text-slate-600 dark:text-slate-400">Spring F_0 (N)</label>
                         <input
                           type="number"
                           value={springPreloadN}
                           onChange={e => setSpringPreloadN(Math.max(0, parseFloat(e.target.value) || 0))}
-                          className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5 text-xs"
+                          className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-xs text-slate-800 dark:text-slate-100"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-slate-600">k_s (N/mm)</label>
+                        <label className="block text-[10px] text-slate-600 dark:text-slate-400">k_s (N/mm)</label>
                         <input
                           type="number"
                           value={springStiffnessNPerMm}
                           onChange={e => setSpringStiffnessNPerMm(Math.max(0, parseFloat(e.target.value) || 0))}
-                          className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-1.5 py-0.5 text-xs"
+                          className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-xs text-slate-800 dark:text-slate-100"
                         />
                       </div>
                     </div>
@@ -468,52 +524,61 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                 </div>
 
                 {/* Diagnostics Status Pill Box */}
-                <div className="p-2.5 rounded border text-xs space-y-1.5 bg-slate-50 border-slate-200">
+                <div className="p-2.5 rounded border text-xs space-y-1.5 bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-600">Max Pressure Angle α:</span>
-                    <span className={`font-mono font-bold ${camResult.isPressureAngleSafe ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    <span className="text-slate-600 dark:text-slate-300">Max Pressure Angle α:</span>
+                    <span className={`font-mono font-bold ${camResult.isPressureAngleSafe ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {camResult.maxPressureAngleDeg.toFixed(1)}° {camResult.isPressureAngleSafe ? '(Safe < 30°)' : '(Exceeds Limit!)'}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-600">Min Curvature Radius ρ:</span>
-                    <span className={`font-mono font-bold ${!camResult.hasUndercutting ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    <span className="text-slate-600 dark:text-slate-300">Min Curvature Radius ρ:</span>
+                    <span className={`font-mono font-bold ${!camResult.hasUndercutting ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {camResult.minRadiusOfCurvatureMm.toFixed(1)} mm {!camResult.hasUndercutting ? '(No Undercut)' : '(Undercut!)'}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-600">Max Hertz Contact σ_H:</span>
-                    <span className={`font-mono font-bold ${camResult.pittingSafetyFactor >= 1.0 ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    <span className="text-slate-600 dark:text-slate-300">Max Hertz Contact σ_H:</span>
+                    <span className={`font-mono font-bold ${camResult.pittingSafetyFactor >= 1.0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
                       {camResult.maxHertzianStressMpa.toFixed(0)} MPa (S_H = {camResult.pittingSafetyFactor.toFixed(2)})
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-600">ISO 281 Follower Life L_10h:</span>
-                    <span className="font-mono font-bold text-indigo-600">
+                    <span className="text-slate-600 dark:text-slate-300">ISO 281 Follower Life L_10h:</span>
+                    <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
                       {camResult.rollerBearingL10h.toLocaleString()} hrs
                     </span>
                   </div>
                 </div>
 
                 {camResult.hasUndercutting && (
-                  <div className="p-2 bg-rose-50 border border-rose-200 rounded text-rose-800 text-[11px] flex items-start space-x-2">
+                  <div className="p-2 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded text-rose-800 dark:text-rose-200 text-[11px] flex items-start space-x-2">
                     <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
                     <span><strong>Undercutting Detected:</strong> Curvature radius is smaller than follower roller radius. Increase base radius to {camResult.recommendedBaseRadiusMm} mm or decrease roller radius.</span>
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={handleSaveCamToProject}
+                  className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-xs flex items-center justify-center space-x-1.5 shadow-xs transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save Cam to Project CamTables</span>
+                </button>
               </div>
 
               {/* Center/Right Visualization Canvas & Metrics */}
               <div className="col-span-8 space-y-4">
                 
                 {/* 2D Interactive Cam Canvas */}
-                <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm">
+                <div className="bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm">
                   <div className="flex items-center justify-between mb-2">
-                    <span className="font-semibold text-slate-800">2D Profile & Roller Contact Kinematics</span>
-                    <div className="flex items-center space-x-2 text-[11px] text-slate-500">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">2D Profile & Roller Contact Kinematics</span>
+                    <div className="flex items-center space-x-2 text-[11px] text-slate-500 dark:text-slate-400">
                       <span>Crank Angle: <strong>{camAngleScrub}°</strong></span>
                       <input
                         type="range"
@@ -603,27 +668,27 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
 
                 {/* Instantaneous Curves Overview */}
                 <div className="grid grid-cols-4 gap-3 text-center">
-                  <div className="bg-white p-2.5 rounded border border-slate-200 shadow-sm">
-                    <span className="text-[10px] text-slate-500 uppercase font-semibold">Max Follower Speed</span>
-                    <div className="text-sm font-bold text-slate-800 mt-1 font-mono">
+                  <div className="bg-white dark:bg-slate-900 p-2.5 rounded border border-slate-200 dark:border-slate-700 shadow-sm">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Max Follower Speed</span>
+                    <div className="text-sm font-bold text-slate-800 dark:text-slate-100 mt-1 font-mono">
                       {Math.max(...camResult.points.map(p => Math.abs(p.velocityMmS))).toFixed(1)} mm/s
                     </div>
                   </div>
-                  <div className="bg-white p-2.5 rounded border border-slate-200 shadow-sm">
-                    <span className="text-[10px] text-slate-500 uppercase font-semibold">Peak Follower Accel</span>
-                    <div className="text-sm font-bold text-indigo-600 mt-1 font-mono">
+                  <div className="bg-white dark:bg-slate-900 p-2.5 rounded border border-slate-200 dark:border-slate-700 shadow-sm">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Peak Follower Accel</span>
+                    <div className="text-sm font-bold text-indigo-600 dark:text-indigo-400 mt-1 font-mono">
                       {Math.max(...camResult.points.map(p => Math.abs(p.accelMPerS2))).toFixed(2)} m/s²
                     </div>
                   </div>
-                  <div className="bg-white p-2.5 rounded border border-slate-200 shadow-sm">
-                    <span className="text-[10px] text-slate-500 uppercase font-semibold">Max Jerk Derivative</span>
-                    <div className="text-sm font-bold text-amber-600 mt-1 font-mono">
+                  <div className="bg-white dark:bg-slate-900 p-2.5 rounded border border-slate-200 dark:border-slate-700 shadow-sm">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Max Jerk Derivative</span>
+                    <div className="text-sm font-bold text-amber-600 dark:text-amber-400 mt-1 font-mono">
                       {Math.max(...camResult.points.map(p => Math.abs(p.jerkMPerS3))).toFixed(0)} m/s³
                     </div>
                   </div>
-                  <div className="bg-white p-2.5 rounded border border-slate-200 shadow-sm">
-                    <span className="text-[10px] text-slate-500 uppercase font-semibold">Max Snap s'(t)</span>
-                    <div className="text-sm font-bold text-emerald-600 mt-1 font-mono">
+                  <div className="bg-white dark:bg-slate-900 p-2.5 rounded border border-slate-200 dark:border-slate-700 shadow-sm">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold">Max Snap s''''(t)</span>
+                    <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
                       {Math.max(...camResult.points.map(p => Math.abs(p.snapMPerS4))).toFixed(0)} m/s⁴
                     </div>
                   </div>
@@ -634,102 +699,119 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
           )}
 
           {/* TAB 2: 4-Bar Linkage Kinematics */}
-          {activeTab === 'linkage_dae' && (
+          {activeTab === 'linkage_dae' && linkageResult && activeLinkagePoint && (
             <div className="grid grid-cols-12 gap-4">
-              <div className="col-span-4 bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3.5">
-                <div className="font-semibold text-slate-800 pb-1.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="col-span-4 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm space-y-3.5">
+                <div className="font-semibold text-slate-800 dark:text-slate-100 pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
                   <span>Planar 4-Bar Mechanism Parameters</span>
-                  <span className="text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded font-mono">DAE Index 1/3</span>
+                  <span className="text-[10px] text-amber-600 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 px-1.5 py-0.5 rounded font-mono">DAE Index 1/3</span>
                 </div>
 
                 <div className="space-y-2">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700">Crank Length a (Link 2) (mm)</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Crank Length a (Link 2) (mm)</label>
                     <input
                       type="number"
                       value={crankLengthMm}
                       onChange={e => setCrankLengthMm(Math.max(5, parseFloat(e.target.value) || 5))}
-                      className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                      className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700">Coupler Length b (Link 3) (mm)</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Coupler Length b (Link 3) (mm)</label>
                     <input
                       type="number"
                       value={couplerLengthMm}
                       onChange={e => setCouplerLengthMm(Math.max(5, parseFloat(e.target.value) || 5))}
-                      className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                      className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700">Rocker Length c (Link 4) (mm)</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Rocker Length c (Link 4) (mm)</label>
                     <input
                       type="number"
                       value={rockerLengthMm}
                       onChange={e => setRockerLengthMm(Math.max(5, parseFloat(e.target.value) || 5))}
-                      className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                      className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700">Ground Distance d (Link 1) (mm)</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Ground Distance d (Link 1) (mm)</label>
                     <input
                       type="number"
                       value={groundLengthMm}
                       onChange={e => setGroundLengthMm(Math.max(5, parseFloat(e.target.value) || 5))}
-                      className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                      className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                     />
                   </div>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded border border-slate-200 text-xs space-y-1.5">
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/70 rounded border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Grashof Classification:</span>
-                    <span className="font-bold text-indigo-700">{linkageResult.grashofClass}</span>
+                    <span className="text-slate-600 dark:text-slate-300">Grashof Classification:</span>
+                    <span className="font-bold text-indigo-700 dark:text-indigo-300">{linkageResult.grashofClass}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Min Transmission Angle μ:</span>
-                    <span className={`font-mono font-bold ${linkageResult.isTransmissionAcceptable ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    <span className="text-slate-600 dark:text-slate-300">Min Transmission Angle μ:</span>
+                    <span className={`font-mono font-bold ${linkageResult.isTransmissionAcceptable ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                       {linkageResult.minTransmissionAngleDeg}° {linkageResult.isTransmissionAcceptable ? '(Safe ≥ 45°)' : '(Poor < 45°)'}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Singularities / Dead Centers:</span>
-                    <span className={`font-bold ${linkageResult.hasSingularities ? 'text-rose-600' : 'text-emerald-600'}`}>
+                    <span className="text-slate-600 dark:text-slate-300">Singularities / Dead Centers:</span>
+                    <span className={`font-bold ${linkageResult.hasSingularities ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                       {linkageResult.hasSingularities ? 'Detected (Locking Risk)' : 'None (Smooth Rotation)'}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Max Tracer Velocity:</span>
-                    <span className="font-mono font-bold text-slate-800">{linkageResult.maxTracerVelocityMmS} mm/s</span>
+                    <span className="text-slate-600 dark:text-slate-300">Max Tracer Velocity:</span>
+                    <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{linkageResult.maxTracerVelocityMmS} mm/s</span>
                   </div>
                 </div>
 
-                <button
-                  onClick={() => {
-                    // Generative synthesis for 80mm stroke
-                    const target = [{ x: 20, y: 30 }, { x: 70, y: 90 }, { x: 130, y: 120 }];
-                    const synth = synthesizeLinkageForTarget(target, 200);
-                    setCrankLengthMm(synth.crankLengthMm);
-                    setCouplerLengthMm(synth.couplerLengthMm);
-                    setRockerLengthMm(synth.rockerLengthMm);
-                    setGroundLengthMm(synth.groundLengthMm);
-                  }}
-                  className="w-full py-2 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 rounded font-medium text-xs flex items-center justify-center space-x-1.5"
-                >
-                  <Compass className="w-3.5 h-3.5" />
-                  <span>Generative Synthesis for Target Stroke</span>
-                </button>
+                <div className="p-2.5 bg-indigo-50/70 dark:bg-indigo-950/40 rounded border border-indigo-200 dark:border-indigo-800 space-y-2">
+                  <div className="text-[10px] font-bold uppercase text-indigo-800 dark:text-indigo-300">Generative Target Path Envelope</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-600 dark:text-slate-300">Target Span X (mm)</label>
+                      <input type="number" value={targetReachMm} onChange={(e) => setTargetReachMm(Math.max(40, Number(e.target.value) || 40))} className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded px-1.5 py-0.5 text-xs font-mono" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 dark:text-slate-300">Target Lift Y (mm)</label>
+                      <input type="number" value={targetLiftMm} onChange={(e) => setTargetLiftMm(Math.max(20, Number(e.target.value) || 20))} className="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100 rounded px-1.5 py-0.5 text-xs font-mono" />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = [
+                        { x: 20, y: 30 },
+                        { x: 20 + targetReachMm * 0.45, y: 30 + targetLiftMm * 0.7 },
+                        { x: 20 + targetReachMm, y: 30 + targetLiftMm }
+                      ];
+                      const synth = synthesizeLinkageForTarget(target, groundLengthMm);
+                      setCrankLengthMm(synth.crankLengthMm);
+                      setCouplerLengthMm(synth.couplerLengthMm);
+                      setRockerLengthMm(synth.rockerLengthMm);
+                      setGroundLengthMm(synth.groundLengthMm);
+                    }}
+                    className="w-full py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-bold text-xs flex items-center justify-center space-x-1.5"
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    <span>Synthesize Grashof 4-Bar</span>
+                  </button>
+                </div>
               </div>
 
               {/* Visualization Canvas */}
-              <div className="col-span-8 bg-white p-4 rounded-lg border border-slate-200 shadow-sm flex flex-col justify-between">
+              <div className="col-span-8 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="font-semibold text-slate-800">Kinematic Mechanism Skeleton & Coupler Curve</span>
-                    <div className="flex items-center space-x-2 text-[11px] text-slate-500">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">Kinematic Mechanism Skeleton & Coupler Curve</span>
+                    <div className="flex items-center space-x-2 text-[11px] text-slate-500 dark:text-slate-400">
                       <span>Crank Angle: <strong>{linkageAngleScrub}°</strong></span>
                       <input
                         type="range"
@@ -811,66 +893,68 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                   </div>
                 </div>
 
-                <div className="mt-3 flex items-center justify-between text-xs text-slate-600 bg-slate-50 p-2.5 rounded border border-slate-200">
-                  <div>Transmission Angle μ: <strong className={activeLinkagePoint.isTransmissionSafe ? 'text-emerald-600' : 'text-rose-600'}>{activeLinkagePoint.transmissionAngleDeg}°</strong></div>
-                  <div>Rocker Angle θ4: <strong className="text-slate-800">{activeLinkagePoint.rockerAngleDeg}°</strong></div>
-                  <div>Tracer Velocity: <strong className="text-indigo-600">{activeLinkagePoint.tracerVelocityMmS} mm/s</strong></div>
-                  <div>Tracer Accel: <strong className="text-purple-600">{activeLinkagePoint.tracerAccelMPerS2} m/s²</strong></div>
+                <div className="mt-3 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 p-2.5 rounded border border-slate-200 dark:border-slate-700">
+                  <div>Transmission Angle μ: <strong className={activeLinkagePoint.isTransmissionSafe ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>{activeLinkagePoint.transmissionAngleDeg}°</strong></div>
+                  <div>Rocker Angle θ4: <strong className="text-slate-800 dark:text-slate-100">{activeLinkagePoint.rockerAngleDeg}°</strong></div>
+                  <div>Tracer Velocity: <strong className="text-indigo-600 dark:text-indigo-400">{activeLinkagePoint.tracerVelocityMmS} mm/s</strong></div>
+                  <div>Tracer Accel: <strong className="text-purple-600 dark:text-purple-400">{activeLinkagePoint.tracerAccelMPerS2} m/s²</strong></div>
                 </div>
               </div>
             </div>
           )}
 
           {/* TAB 3: Spectral & Input Shaping */}
-          {activeTab === 'spectral_shaping' && (
+          {activeTab === 'spectral_shaping' && inputShaperResult && (
             <div className="grid grid-cols-12 gap-4">
-              <div className="col-span-4 bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3.5">
-                <div className="font-semibold text-slate-800 pb-1.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="col-span-4 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm space-y-3.5">
+                <div className="font-semibold text-slate-800 dark:text-slate-100 pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
                   <span>Flexible Structural Resonance Tuning</span>
-                  <span className="text-[10px] text-teal-600 bg-teal-50 px-1.5 py-0.5 rounded font-mono">Elastodynamics</span>
+                  <span className="text-[10px] text-teal-600 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 px-1.5 py-0.5 rounded font-mono">Elastodynamics</span>
                 </div>
 
                 <div className="space-y-2">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700">Machine Resonance Frequency f_n (Hz)</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Machine Resonance Frequency f_n (Hz)</label>
                     <input
                       type="number"
                       value={naturalFreqHz}
                       onChange={e => setNaturalFreqHz(Math.max(1, parseFloat(e.target.value) || 1))}
-                      className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                      className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700">Damping Ratio ζ (Zeta)</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">Damping Ratio ζ (Zeta)</label>
                     <input
                       type="number"
                       step="0.01"
                       value={dampingRatio}
                       onChange={e => setDampingRatio(Math.max(0.001, parseFloat(e.target.value) || 0.001))}
-                      className="w-full mt-0.5 bg-slate-50 border border-slate-300 rounded px-2 py-1 text-slate-800 text-xs"
+                      className="w-full mt-0.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded px-2 py-1 text-slate-800 dark:text-slate-100 text-xs"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Input Shaper Algorithm</label>
+                    <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">Input Shaper Algorithm</label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
+                        type="button"
                         onClick={() => setShaperType('ZV')}
                         className={`py-1.5 rounded text-xs font-semibold border ${
                           shaperType === 'ZV'
-                            ? 'bg-teal-50 border-teal-500 text-teal-700'
-                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                            ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-500 text-teal-700 dark:text-teal-300'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                         }`}
                       >
                         ZV (2-Impulse)
                       </button>
                       <button
+                        type="button"
                         onClick={() => setShaperType('ZVD')}
                         className={`py-1.5 rounded text-xs font-semibold border ${
                           shaperType === 'ZVD'
-                            ? 'bg-teal-50 border-teal-500 text-teal-700'
-                            : 'bg-slate-50 border-slate-200 text-slate-600'
+                            ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-500 text-teal-700 dark:text-teal-300'
+                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                         }`}
                       >
                         ZVD (Robust 3-Impulse)
@@ -879,61 +963,87 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                   </div>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded border border-slate-200 text-xs space-y-1.5">
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/70 rounded border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Impulse Sequence Amplitudes:</span>
-                    <span className="font-mono font-bold text-slate-800">
+                    <span className="text-slate-600 dark:text-slate-300">Impulse Sequence Amplitudes:</span>
+                    <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
                       [{inputShaperResult.impulseAmplitudes.join(', ')}]
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Impulse Delays:</span>
-                    <span className="font-mono font-bold text-slate-800">
+                    <span className="text-slate-600 dark:text-slate-300">Impulse Delays:</span>
+                    <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
                       [{inputShaperResult.impulseTimesSec.map(t => `${(t * 1000).toFixed(1)}ms`).join(', ')}]
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Vibration Suppression:</span>
-                    <span className="font-bold text-emerald-600">
+                    <span className="text-slate-600 dark:text-slate-300">Vibration Suppression:</span>
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400">
                       {inputShaperResult.residualVibrationSuppressionPercent}% Residual Damping
                     </span>
                   </div>
                 </div>
               </div>
 
-              <div className="col-span-8 bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-4">
-                <span className="font-semibold text-slate-800 block">FFT Acceleration Harmonic Spectrum & Filtered Response</span>
+              <div className="col-span-8 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm space-y-4">
+                <span className="font-semibold text-slate-800 dark:text-slate-100 block">Raw FFT Harmonics & ZV/ZVD Shaped Acceleration Comparison</span>
 
-                {/* FFT Bar Chart preview */}
-                <div className="h-44 bg-slate-900 rounded p-3 flex flex-col justify-end border border-slate-700">
-                  <div className="text-[10px] text-slate-400 mb-2 flex justify-between">
-                    <span>Harmonic Frequency (0 - {((360 * camRpm) / 120).toFixed(0)} Hz)</span>
-                    <span className="text-amber-400">Amber Peaks: Harmonic Resonance Risk</span>
-                  </div>
-                  <div className="flex items-end h-28 space-x-1">
-                    {fftSpectrum.slice(0, 48).map((pt, idx) => (
-                      <div
-                        key={idx}
-                        className={`flex-1 rounded-t transition-all ${
-                          pt.isHarmonicPeak ? 'bg-amber-400 hover:bg-amber-300' : 'bg-indigo-500 hover:bg-indigo-400'
-                        }`}
-                        style={{ height: `${Math.min(100, pt.magnitude * 80)}%` }}
-                        title={`${pt.frequencyHz.toFixed(1)} Hz: ${pt.magnitude.toFixed(2)}`}
-                      />
-                    ))}
-                  </div>
-                </div>
+                <InteractiveChart
+                  xValues={fftSpectrum.slice(0, 48).map((pt) => pt.frequencyHz)}
+                  series={[
+                    {
+                      id: 'fft-mag',
+                      label: 'FFT Harmonic Amplitude',
+                      color: '#4f46e5',
+                      unit: 'm/s²',
+                      values: fftSpectrum.slice(0, 48).map((pt) => pt.magnitude),
+                      type: 'bar'
+                    }
+                  ]}
+                  xLabel="Harmonic Frequency"
+                  xUnit="Hz"
+                  yLabel="Amplitude"
+                  yUnit="m/s²"
+                  height={165}
+                  thresholds={[{ value: 0, label: '0', color: '#cbd5e1' }]}
+                />
 
-                {/* Input Shaper Convolved Comparison */}
-                <div className="p-3 bg-slate-50 rounded border border-slate-200 text-xs flex items-center justify-between">
+                <InteractiveChart
+                  xValues={inputShaperResult.shapedPoints.map((pt) => pt.t)}
+                  series={[
+                    {
+                      id: 'raw-acc',
+                      label: 'Unshaped Accel',
+                      color: '#94a3b8',
+                      unit: 'm/s²',
+                      values: inputShaperResult.shapedPoints.map((_, idx) => camResult.points[idx]?.accelMPerS2 ?? 0),
+                      type: 'dashed'
+                    },
+                    {
+                      id: 'shaped-acc',
+                      label: `${shaperType} Shaped Accel`,
+                      color: '#059669',
+                      unit: 'm/s²',
+                      values: inputShaperResult.shapedPoints.map((pt) => pt.acc),
+                      strokeWidth: 2.3
+                    }
+                  ]}
+                  xLabel="Time"
+                  xUnit="s"
+                  yLabel="Accel"
+                  yUnit="m/s²"
+                  height={165}
+                />
+
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/70 rounded border border-slate-200 dark:border-slate-700 text-xs flex items-center justify-between">
                   <div className="flex items-center space-x-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span className="text-slate-700">
-                      Convolved Feedforward Filter cancels high-frequency machine vibration without mechanical stiffeners.
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span className="text-slate-700 dark:text-slate-200">
+                      Convolved Feedforward Filter cancels residual structural oscillation near {naturalFreqHz} Hz.
                     </span>
                   </div>
-                  <span className="font-mono text-emerald-700 font-bold bg-emerald-100 px-2 py-0.5 rounded">
-                    Suppression: &gt; 98%
+                  <span className="font-mono text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded">
+                    Suppression: {inputShaperResult.residualVibrationSuppressionPercent}%
                   </span>
                 </div>
               </div>
@@ -941,99 +1051,92 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
           )}
 
           {/* TAB 4: Multi-Axis Common DC Bus Optimizer */}
-          {activeTab === 'dc_bus_optimizer' && (
+          {activeTab === 'dc_bus_optimizer' && dcBusResult && (
             <div className="grid grid-cols-12 gap-4">
-              <div className="col-span-4 bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3.5">
-                <div className="font-semibold text-slate-800 pb-1.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="col-span-4 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm space-y-3.5">
+                <div className="font-semibold text-slate-800 dark:text-slate-100 pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
                   <span>Common DC Bus Kinematic Balancing</span>
-                  <span className="text-[10px] text-yellow-600 bg-yellow-50 px-1.5 py-0.5 rounded font-mono">Regen Shared</span>
+                  <span className="text-[10px] text-amber-600 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 px-1.5 py-0.5 rounded font-mono">Regen Shared</span>
                 </div>
 
-                <div className="p-3 bg-yellow-50/60 rounded border border-yellow-200 text-xs space-y-2 text-slate-700">
+                <div className="p-3 bg-yellow-50/60 dark:bg-amber-950/40 rounded border border-yellow-200 dark:border-amber-800 text-xs space-y-2 text-slate-700 dark:text-slate-200">
                   <p>
-                    By intelligently phase-shifting slave axes relative to master cam peaks, braking energy from axis 1 is directly consumed by axis 2 & 3 without dumping into chopper resistors.
+                    By phase-shifting slave axes relative to master peaks, braking energy is directly consumed by motoring axes without chopper resistor losses.
                   </p>
                 </div>
 
                 <div className="space-y-2">
-                  <span className="font-medium text-slate-800 block text-xs">Calculated Optimal Phase Offsets:</span>
+                  <span className="font-medium text-slate-800 dark:text-slate-100 block text-xs">Calculated Optimal Phase Offsets:</span>
                   {dcBusResult.optimizedPhases.map(axis => (
-                    <div key={axis.axisId} className="p-2 bg-slate-50 border border-slate-200 rounded flex justify-between items-center text-xs">
-                      <span className="font-medium text-slate-700">{axis.axisName}</span>
-                      <span className="font-mono font-bold text-indigo-600">
+                    <div key={axis.axisId} className="p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded flex justify-between items-center text-xs">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">{axis.axisName}</span>
+                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
                         +{axis.optimalPhaseShiftDeg}° ({axis.optimalPhaseShiftSec}s)
                       </span>
                     </div>
                   ))}
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded border border-slate-200 text-xs space-y-2">
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/70 rounded border border-slate-200 dark:border-slate-700 text-xs space-y-2">
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Grid Peak Infeed (Unaligned):</span>
-                    <span className="font-mono font-bold text-rose-600">{dcBusResult.unalignedPeakInfeedKw} kW</span>
+                    <span className="text-slate-600 dark:text-slate-300">Grid Peak Infeed (Unaligned):</span>
+                    <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{dcBusResult.unalignedPeakInfeedKw} kW</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-600">Grid Peak Infeed (Balanced):</span>
-                    <span className="font-mono font-bold text-emerald-600">{dcBusResult.alignedPeakInfeedKw} kW</span>
+                    <span className="text-slate-600 dark:text-slate-300">Grid Peak Infeed (Balanced):</span>
+                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{dcBusResult.alignedPeakInfeedKw} kW</span>
                   </div>
-                  <div className="flex justify-between border-t border-slate-200 pt-1.5">
-                    <span className="text-slate-700 font-semibold">Peak Infeed Power Cut:</span>
-                    <span className="font-mono font-bold text-emerald-600">-{dcBusResult.peakPowerReductionPercent}%</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-700 font-semibold">Annual Energy Saved:</span>
-                    <span className="font-mono font-bold text-indigo-600">{dcBusResult.energySavedKwhPerYear.toLocaleString()} kWh/yr</span>
+                  <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-1.5">
+                    <span className="text-slate-700 dark:text-slate-200 font-semibold">Peak Infeed Power Cut:</span>
+                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">-{dcBusResult.peakPowerReductionPercent}%</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-700 font-semibold">CO₂ Emissions Avoided:</span>
-                    <span className="font-mono font-bold text-teal-600">{dcBusResult.co2SavedKgPerYear} kg CO₂/yr</span>
+                    <span className="text-slate-700 dark:text-slate-200 font-semibold">Annual Energy Saved:</span>
+                    <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{dcBusResult.energySavedKwhPerYear.toLocaleString()} kWh/yr</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-700 dark:text-slate-200 font-semibold">CO₂ Emissions Avoided:</span>
+                    <span className="font-mono font-bold text-teal-600 dark:text-teal-400">{dcBusResult.co2SavedKgPerYear} kg CO₂/yr</span>
                   </div>
                 </div>
               </div>
 
-              {/* Power Waveform Graph */}
-              <div className="col-span-8 bg-white p-4 rounded-lg border border-slate-200 shadow-sm flex flex-col justify-between">
+              {/* Full-Width Power Waveform Graph via InteractiveChart */}
+              <div className="col-span-8 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="font-semibold text-slate-800">Total DC Bus Shared Power Waveform (Motoring vs Regenerating)</span>
-                    <div className="flex items-center space-x-3 text-[11px]">
-                      <span className="flex items-center space-x-1 text-rose-600">
-                        <span className="w-3 h-0.5 bg-rose-500 inline-block"></span>
-                        <span>Unaligned Baseline</span>
-                      </span>
-                      <span className="flex items-center space-x-1 text-emerald-600">
-                        <span className="w-3 h-0.5 bg-emerald-500 inline-block"></span>
-                        <span>Optimized Common DC</span>
-                      </span>
-                    </div>
+                  <div className="font-semibold text-slate-800 dark:text-slate-100 mb-2">
+                    Total DC Bus Shared Power Waveform (Unaligned vs Phase-Optimized)
                   </div>
 
-                  <div className="w-full h-80 bg-slate-900 rounded-lg p-3 flex items-center justify-center border border-slate-700">
-                    <svg viewBox="0 -30 120 60" className="w-full h-full">
-                      {/* Zero power line */}
-                      <line x1="0" y1="0" x2="120" y2="0" stroke="#64748b" strokeWidth="0.8" strokeDasharray="2 2" />
-
-                      {/* Unaligned Power Curve */}
-                      <path
-                        d={dcBusResult.unalignedTotalPowerKw.reduce((acc, p, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${i} ${-p}`, '')}
-                        fill="none"
-                        stroke="#f43f5e"
-                        strokeWidth="1.8"
-                        strokeDasharray="3 1.5"
-                      />
-
-                      {/* Aligned Power Curve */}
-                      <path
-                        d={dcBusResult.alignedTotalPowerKw.reduce((acc, p, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${i} ${-p}`, '')}
-                        fill="none"
-                        stroke="#10b981"
-                        strokeWidth="2.5"
-                      />
-                    </svg>
-                  </div>
+                  <InteractiveChart
+                    xValues={dcBusResult.unalignedTotalPowerKw.map((_, i) => i)}
+                    series={[
+                      {
+                        id: 'unaligned',
+                        label: 'Unaligned Baseline',
+                        color: '#f43f5e',
+                        unit: 'kW',
+                        values: dcBusResult.unalignedTotalPowerKw,
+                        type: 'dashed'
+                      },
+                      {
+                        id: 'aligned',
+                        label: 'Optimized Common DC',
+                        color: '#10b981',
+                        unit: 'kW',
+                        values: dcBusResult.alignedTotalPowerKw,
+                        strokeWidth: 2.5
+                      }
+                    ]}
+                    xLabel="Phase Grid Sample"
+                    yLabel="Total Power"
+                    yUnit="kW"
+                    height={260}
+                    thresholds={[{ value: 0, label: '0 kW', color: '#94a3b8' }]}
+                  />
                 </div>
 
-                <div className="mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded text-emerald-800 text-xs flex items-center justify-between">
+                <div className="mt-3 p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded text-emerald-800 dark:text-emerald-200 text-xs flex items-center justify-between">
                   <span>
                     Energy Peak Reduction: Connected servodrives exchange kinetic regenerative energy across the shared DC bus link.
                   </span>
@@ -1046,31 +1149,34 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
           {/* TAB 5: CAD / CAM / CNC & PLC Post-Processor */}
           {activeTab === 'cad_cam_export' && (
             <div className="grid grid-cols-12 gap-4">
-              <div className="col-span-4 bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3.5">
-                <div className="font-semibold text-slate-800 pb-1.5 border-b border-slate-200 flex items-center justify-between">
+              <div className="col-span-4 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm space-y-3.5">
+                <div className="font-semibold text-slate-800 dark:text-slate-100 pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
                   <span>CAD / CAM & PLC Export Formats</span>
-                  <span className="text-[10px] text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded font-mono">Multi-Standard</span>
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded font-mono">Multi-Standard</span>
                 </div>
 
                 <div className="space-y-1.5">
-                  <span className="text-[11px] font-medium text-slate-700 block">Select Target System</span>
+                  <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 block">Select Target System</span>
                   
-                  {[
-                    { id: 'step', name: 'STEP AP242 (3D Solid B-Rep CAD)', cat: 'CAD 3D' },
-                    { id: 'iges', name: 'IGES 5.3 (2D/3D Surface & Contour)', cat: 'CAD' },
-                    { id: 'gcode_iso', name: 'ISO 6983 G-Code (Universal CNC)', cat: 'CNC Milling' },
-                    { id: 'gcode_siemens', name: 'Siemens Sinumerik 840D (COMPCAD)', cat: 'CNC Milling' },
-                    { id: 'gcode_heidenhain', name: 'Heidenhain Klartext (iTNC 530/640)', cat: 'CNC Milling' },
-                    { id: 'siemens_xml', name: 'Siemens S7-1500T TO_Cam XML', cat: 'PLC Cam Table' },
-                    { id: 'twincat_xml', name: 'Beckhoff TwinCAT 3 NC-Cam XML', cat: 'PLC Cam Table' }
-                  ].map(fmt => (
+                  {(
+                    [
+                      { id: 'step', name: 'STEP AP242 (3D Solid B-Rep CAD)', cat: 'CAD 3D' },
+                      { id: 'iges', name: 'IGES 5.3 (2D/3D Surface & Contour)', cat: 'CAD' },
+                      { id: 'gcode_iso', name: 'ISO 6983 G-Code (Universal CNC)', cat: 'CNC Milling' },
+                      { id: 'gcode_siemens', name: 'Siemens Sinumerik 840D (COMPCAD)', cat: 'CNC Milling' },
+                      { id: 'gcode_heidenhain', name: 'Heidenhain Klartext (iTNC 530/640)', cat: 'CNC Milling' },
+                      { id: 'siemens_xml', name: 'Siemens S7-1500T TO_Cam XML', cat: 'PLC Cam Table' },
+                      { id: 'twincat_xml', name: 'Beckhoff TwinCAT 3 NC-Cam XML', cat: 'PLC Cam Table' }
+                    ] as Array<{ id: ExportDialect; name: string; cat: string }>
+                  ).map(fmt => (
                     <button
+                      type="button"
                       key={fmt.id}
-                      onClick={() => setExportDialect(fmt.id as any)}
+                      onClick={() => setExportDialect(fmt.id)}
                       className={`w-full text-left px-3 py-2 rounded text-xs flex items-center justify-between border transition-all ${
                         exportDialect === fmt.id
-                          ? 'bg-indigo-50 border-indigo-400 text-indigo-900 font-semibold'
-                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-600 text-indigo-900 dark:text-indigo-200 font-semibold'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
                       }`}
                     >
                       <span>{fmt.name}</span>
@@ -1081,6 +1187,7 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
 
                 <div className="pt-2 space-y-2">
                   <button
+                    type="button"
                     onClick={handleDownloadFile}
                     className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded font-medium text-xs flex items-center justify-center space-x-1.5 shadow"
                   >
@@ -1089,13 +1196,14 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                   </button>
 
                   <button
+                    type="button"
                     onClick={handleCopyCode}
-                    className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-medium text-xs flex items-center justify-center space-x-1.5 border border-slate-300"
+                    className="w-full py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded font-medium text-xs flex items-center justify-center space-x-1.5 border border-slate-300 dark:border-slate-600"
                   >
                     {copiedNotification ? (
                       <>
-                        <Check className="w-4 h-4 text-emerald-600" />
-                        <span className="text-emerald-600">Copied to Clipboard!</span>
+                        <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        <span className="text-emerald-600 dark:text-emerald-400">Copied to Clipboard!</span>
                       </>
                     ) : (
                       <>
@@ -1108,20 +1216,20 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
               </div>
 
               {/* Code / Text Preview */}
-              <div className="col-span-8 bg-white p-4 rounded-lg border border-slate-200 shadow-sm flex flex-col justify-between">
+              <div className="col-span-8 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="font-semibold text-slate-800">Post-Processed Code Output Preview</span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">Post-Processed Code Output Preview</span>
                     <span className="text-slate-400 text-[11px] font-mono">{exportContent.length} characters</span>
                   </div>
 
-                  <div className="w-full h-[400px] bg-slate-900 rounded p-3 text-slate-200 font-mono text-[11px] overflow-auto border border-slate-700">
+                  <div className="w-full h-[400px] bg-slate-950 rounded p-3 text-slate-200 font-mono text-[11px] overflow-auto border border-slate-700">
                     <pre>{exportContent}</pre>
                   </div>
                 </div>
 
-                <div className="mt-3 p-2.5 bg-slate-100 rounded text-slate-600 text-xs flex items-center space-x-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <div className="mt-3 p-2.5 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-300 text-xs flex items-center space-x-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>Ready for direct import into Siemens TIA Portal Openness, TwinCAT NC, Mastercam, or CNC controllers.</span>
                 </div>
               </div>
@@ -1129,22 +1237,6 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
           )}
 
         </div>
-
-        {/* Footer */}
-        <div className="bg-slate-100 px-5 py-2.5 border-t border-slate-300 flex justify-between items-center text-xs text-slate-600 select-none">
-          <div className="flex items-center space-x-2">
-            <span className="font-semibold text-slate-700">OPTIMUS-CAM® Engine:</span>
-            <span>Planar, Barrel & Conjugate Synthesis • VDI 2143 Poly7 / Modified Sine • Input Shaping ZVD • Common DC Bus</span>
-          </div>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-900 text-white font-medium rounded shadow transition-colors"
-          >
-            Close Workbench
-          </button>
-        </div>
-
-      </div>
-    </div>
+    </ModalShell>
   );
 };

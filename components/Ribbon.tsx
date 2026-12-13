@@ -1,112 +1,93 @@
-import React from 'react';
-import { 
-  File, FolderOpen, Save, Printer, Settings, 
-  Activity, Play, StopCircle, Calculator, 
-  HelpCircle, Box, Zap, PlusSquare, Table,
-  Undo2, Redo2, Wand2, Boxes, Check, Globe,
-  SlidersHorizontal, BatteryCharging, Waves, Code,
-  FileSpreadsheet, Thermometer, Sparkles, GitBranch,
-  ShieldAlert, Scissors, Lock, Cpu, Cog
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  File, FolderOpen, Save, Printer, Activity, StopCircle, HelpCircle,
+  Box, PlusSquare, Table, Undo2, Redo2, Wand2, Boxes, Check, Globe,
+  SlidersHorizontal, BatteryCharging, Waves, Code, FileSpreadsheet,
+  Thermometer, Sparkles, GitBranch, ShieldAlert, Scissors, Lock, Cpu, Cog,
+  Search, Sun, Moon, Columns
 } from 'lucide-react';
 import { useProjectStore } from '../store/useProjectStore';
+import { useI18n } from '../i18n/I18nContext';
+import { Language } from '../i18n/translations';
+import { useUnitSystem } from '../utils/unitSystem';
+import type { ModalId } from '../modalRegistry';
+import { findNode } from '../utils/tree';
 
-const RibbonButton: React.FC<{ 
-  icon: React.ReactNode; 
-  label: string; 
-  sub?: boolean; 
-  onClick?: () => void; 
+const RibbonButton: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  onClick?: () => void;
   disabled?: boolean;
   highlight?: boolean;
-}> = ({ icon, label, sub, onClick, disabled, highlight }) => (
-  <div 
+}> = ({ icon, label, onClick, disabled, highlight }) => (
+  <button
+    type="button"
+    disabled={disabled}
     onClick={disabled ? undefined : onClick}
-    className={`flex flex-col items-center justify-center px-3 py-1 border rounded-sm h-full select-none transition-colors ${
-      disabled 
-        ? 'opacity-40 cursor-not-allowed border-transparent' 
-        : highlight 
-          ? 'bg-blue-50 border-blue-200 hover:bg-blue-100 cursor-pointer text-blue-900 group'
-          : 'border-transparent hover:bg-win-hover hover:border-win-select cursor-pointer group'
+    className={`flex flex-col items-center justify-center px-3 py-1.5 rounded-md border min-w-[68px] h-14 select-none transition-all shrink-0 ${
+      disabled
+        ? 'opacity-40 cursor-not-allowed border-transparent text-slate-400'
+        : highlight
+          ? 'bg-sky-50 dark:bg-sky-950/60 border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-900 dark:text-sky-100 shadow-xs'
+          : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700 text-slate-700 dark:text-slate-200'
     }`}
   >
-    <div className={`mb-0.5 ${disabled ? 'text-gray-400' : 'text-gray-600 group-hover:text-blue-600'}`}>
-      {icon}
-    </div>
-    <span className={`text-xxs text-center leading-none ${disabled ? 'text-gray-400' : 'text-gray-700 group-hover:text-black font-medium'}`}>
+    <div className="mb-1">{icon}</div>
+    <span className="text-[11px] text-center leading-tight font-medium whitespace-nowrap">
       {label}
     </span>
-    {sub && <div className="text-[8px] text-gray-400">▼</div>}
-  </div>
+  </button>
 );
 
-const Separator = () => <div className="w-px h-10 bg-gray-300 mx-1"></div>;
+const Separator = () => <div className="w-px h-10 bg-slate-200 dark:bg-slate-700 mx-1 shrink-0" />;
+
+type RibbonTabId = 'project' | 'sizing' | 'dynamics' | 'cam' | 'export';
 
 interface RibbonProps {
   onAddAxis?: () => void;
-  onOpenCamManager?: () => void;
   onSave?: () => void;
+  onSaveAs?: () => void;
   onOpen?: () => void;
   onNew?: () => void;
-  onOpenBOM?: () => void;
-  onOpenSystemCheck?: () => void;
-  onOpenMaxStop?: () => void;
-  onOpenProjectNotes?: () => void;
-  onOpenReport?: () => void;
-  onOpenCatalog?: () => void;
-  onOpenDoc?: () => void;
-  onOpenAbout?: () => void;
-  onOpenSharedDcBus?: () => void;
-  onOpenResonance?: () => void;
-  onOpenPlcExport?: () => void;
-  onOpenScopeTrace?: () => void;
-  onOpenThermalSim?: () => void;
-  onOpenGearboxOptimizer?: () => void;
-  onOpenSingleLine?: () => void;
-  onOpenMechanicalFatigue?: () => void;
-  onOpenDirectDrive?: () => void;
-  onOpenMultiAxisSync?: () => void;
-  onOpenFunctionalSafety?: () => void;
-  onOpenOptimusCam?: () => void;
-  currentLang?: string;
-  onLangChange?: (lang: string) => void;
+  onOpenModal?: (modal: ModalId, options?: { docTab?: 'theory' | 'guidelines' | 'shortcuts' }) => void;
+  onLangChange?: (lang: Language) => void;
+  onOpenCommandPalette?: () => void;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
 }
 
-export const Ribbon: React.FC<RibbonProps> = ({ 
-  onAddAxis, 
-  onOpenCamManager, 
-  onSave, 
-  onOpen, 
-  onNew, 
-  onOpenBOM,
-  onOpenSystemCheck,
-  onOpenMaxStop,
-  onOpenProjectNotes,
-  onOpenReport,
-  onOpenCatalog,
-  onOpenDoc,
-  onOpenAbout,
-  onOpenSharedDcBus,
-  onOpenResonance,
-  onOpenPlcExport,
-  onOpenScopeTrace,
-  onOpenThermalSim,
-  onOpenGearboxOptimizer,
-  onOpenSingleLine,
-  onOpenMechanicalFatigue,
-  onOpenDirectDrive,
-  onOpenMultiAxisSync,
-  onOpenFunctionalSafety,
-  onOpenOptimusCam,
-  currentLang = 'en',
-  onLangChange
+export const Ribbon: React.FC<RibbonProps> = ({
+  onAddAxis,
+  onSave,
+  onSaveAs,
+  onOpen,
+  onNew,
+  onOpenModal,
+  onLangChange,
+  onOpenCommandPalette,
+  theme = 'light',
+  onToggleTheme
 }) => {
-  const { undo, redo, history, setIsWizardOpen, selectedNodeId, setNodeToDelete, data } = useProjectStore();
+  const { t, lang } = useI18n();
+  const { system, toggleSystem } = useUnitSystem();
+  const {
+    undo,
+    redo,
+    history,
+    setIsWizardOpen,
+    setIsCamManagerOpen,
+    selectedNodeId,
+    setNodeToDelete,
+    data
+  } = useProjectStore();
   const canUndo = history.past.length > 0;
   const canRedo = history.future.length > 0;
 
-  const [activeMenu, setActiveMenu] = React.useState<string | null>(null);
-  const menuRef = React.useRef<HTMLDivElement>(null);
+  const [activeMenu, setActiveMenu] = useState<string | null>(null);
+  const [activeRibbonTab, setActiveRibbonTab] = useState<RibbonTabId>('project');
+  const menuRef = useRef<HTMLDivElement>(null);
 
-  React.useEffect(() => {
+  useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setActiveMenu(null);
@@ -117,38 +98,51 @@ export const Ribbon: React.FC<RibbonProps> = ({
   }, []);
 
   const handleMenuClick = (menu: string) => {
-    setActiveMenu(activeMenu === menu ? null : menu);
+    setActiveMenu((prev) => (prev === menu ? null : menu));
   };
 
   const handleAction = (action?: () => void) => {
     setActiveMenu(null);
-    if (action) action();
+    action?.();
   };
 
-  const Dropdown = ({ show, children }: { show: boolean, children: React.ReactNode }) => {
+  const openModal = (
+    modal: ModalId,
+    options?: { docTab?: 'theory' | 'guidelines' | 'shortcuts' }
+  ) => () => onOpenModal?.(modal, options);
+
+  const Dropdown = ({ show, children }: { show: boolean; children: React.ReactNode }) => {
     if (!show) return null;
     return (
-      <div className="absolute top-full left-0 mt-0 bg-white border border-gray-300 shadow-xl py-1 min-w-[170px] z-50 text-xs rounded-sm">
+      <div
+        role="menu"
+        className="absolute top-full left-0 mt-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1 min-w-[210px] z-50 text-xs rounded-md"
+      >
         {children}
       </div>
     );
   };
 
-  const MenuItem = ({ 
-    label, 
-    onClick, 
-    disabled, 
-    hasSub,
-    checked 
-  }: { 
-    label: string, 
-    onClick?: () => void, 
-    disabled?: boolean, 
-    hasSub?: boolean,
-    checked?: boolean 
+  const MenuItem = ({
+    label,
+    onClick,
+    disabled,
+    checked
+  }: {
+    label: string;
+    onClick?: () => void;
+    disabled?: boolean;
+    checked?: boolean;
   }) => (
-    <div 
-      className={`px-4 py-1.5 flex justify-between items-center ${disabled ? 'text-gray-400 cursor-not-allowed' : 'text-gray-700 hover:bg-blue-100 hover:text-blue-900 cursor-pointer'}`}
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      className={`w-full text-left px-3.5 py-1.5 flex justify-between items-center ${
+        disabled
+          ? 'text-slate-400 cursor-not-allowed'
+          : 'text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-800 hover:text-sky-900 dark:hover:text-white'
+      }`}
       onClick={(e) => {
         if (!disabled && onClick) {
           e.stopPropagation();
@@ -157,189 +151,365 @@ export const Ribbon: React.FC<RibbonProps> = ({
       }}
     >
       <span className="flex items-center">
-        {checked && <Check size={12} className="mr-1.5 text-blue-600" />}
+        {checked && <Check size={12} className="mr-1.5 text-sky-600" />}
         {label}
       </span>
-      {hasSub && <span className="text-gray-400">▶</span>}
-    </div>
+    </button>
   );
 
-  const MenuDivider = () => <div className="h-px bg-gray-200 my-1"></div>;
+  const MenuDivider = () => <div className="h-px bg-slate-200 dark:bg-slate-700 my-1" />;
 
   const handleDeleteSelected = () => {
     if (!selectedNodeId) return;
-    const findNode = (nodes: any[], id: string): any => {
-      for (const node of nodes) {
-        if (node.id === id) return node;
-        if (node.children) { const f = findNode(node.children, id); if (f) return f; }
-      }
-      return null;
-    };
     const node = findNode(data, selectedNodeId);
     if (node) setNodeToDelete(node);
   };
 
+  const ribbonTabs: Array<{ id: RibbonTabId; label: string }> = [
+    { id: 'project', label: t('ribbon.tab.project') },
+    { id: 'sizing', label: t('ribbon.tab.sizing') },
+    { id: 'dynamics', label: t('ribbon.tab.dynamics') },
+    { id: 'cam', label: t('ribbon.tab.cam') },
+    { id: 'export', label: t('ribbon.tab.export') }
+  ];
+
   return (
-    <div className="flex flex-col w-full bg-gray-50 border-b border-gray-300 shadow-sm shrink-0">
-      
-      {/* Top Menu Bar */}
-      <div className="relative flex items-center space-x-1 px-2 py-1 bg-white border-b border-gray-200 text-xs text-gray-700 select-none" ref={menuRef}>
-        
-        {/* FILE */}
-        <div className="relative">
-          <div className={`px-2 py-0.5 cursor-pointer rounded ${activeMenu === 'File' ? 'bg-blue-100 text-blue-900 font-bold' : 'hover:bg-gray-100'}`} onClick={() => handleMenuClick('File')}>File</div>
-          <Dropdown show={activeMenu === 'File'}>
-            <MenuItem label="New Project" onClick={() => handleAction(onNew)} />
-            <MenuItem label="Open Project..." onClick={() => handleAction(onOpen)} />
-            <MenuDivider />
-            <MenuItem label="Save Project" onClick={() => handleAction(onSave)} />
-            <MenuItem label="Save Project As..." onClick={() => handleAction(onSave)} />
-            <MenuDivider />
-            <MenuItem label="Print Technical Report..." onClick={() => handleAction(onOpenReport)} />
-            <MenuItem label="Export Global BOM (CSV)..." onClick={() => handleAction(onOpenBOM)} />
-            <MenuDivider />
-            <MenuItem label="Project Notes..." onClick={() => handleAction(onOpenProjectNotes)} />
-          </Dropdown>
+    <header className="flex flex-col w-full bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 shadow-xs shrink-0 print:hidden">
+      {/* Top Menu Bar + Pinned Utility Controls */}
+      <div
+        className="relative flex items-center justify-between px-2.5 py-1 bg-slate-900 text-slate-200 text-xs select-none"
+        ref={menuRef}
+      >
+        <div className="flex items-center space-x-1">
+          <div className="flex items-center space-x-1.5 pr-3 mr-1 border-r border-slate-700">
+            <div className="w-5 h-5 rounded bg-sky-600 flex items-center justify-center text-white font-black text-[10px]">
+              M
+            </div>
+            <span className="font-bold tracking-tight text-white hidden sm:inline">Motion-Size</span>
+          </div>
+
+          {/* FILE */}
+          <div className="relative">
+            <button
+              type="button"
+              className={`px-2 py-1 rounded transition-colors ${activeMenu === 'File' ? 'bg-slate-700 text-white font-semibold' : 'hover:bg-slate-800'}`}
+              onClick={() => handleMenuClick('File')}
+            >
+              {t('menu.file')}
+            </button>
+            <Dropdown show={activeMenu === 'File'}>
+              <MenuItem label={t('menu.file.new')} onClick={() => handleAction(onNew)} />
+              <MenuItem label={t('menu.file.open')} onClick={() => handleAction(onOpen)} />
+              <MenuDivider />
+              <MenuItem label={`${t('menu.file.save')} (Ctrl+S)`} onClick={() => handleAction(onSave)} />
+              <MenuItem label={t('menu.file.saveAs')} onClick={() => handleAction(onSaveAs || onSave)} />
+              <MenuDivider />
+              <MenuItem label={t('menu.file.printReport')} onClick={() => handleAction(openModal('technicalReport'))} />
+              <MenuItem label={t('menu.file.exportBom')} onClick={() => handleAction(openModal('globalBom'))} />
+              <MenuDivider />
+              <MenuItem label={t('menu.file.notes')} onClick={() => handleAction(openModal('projectNotes'))} />
+            </Dropdown>
+          </div>
+
+          {/* EDIT */}
+          <div className="relative">
+            <button
+              type="button"
+              className={`px-2 py-1 rounded transition-colors ${activeMenu === 'Edit' ? 'bg-slate-700 text-white font-semibold' : 'hover:bg-slate-800'}`}
+              onClick={() => handleMenuClick('Edit')}
+            >
+              {t('menu.edit')}
+            </button>
+            <Dropdown show={activeMenu === 'Edit'}>
+              <MenuItem label={`${t('menu.edit.undo')} (Ctrl+Z)`} disabled={!canUndo} onClick={() => handleAction(undo)} />
+              <MenuItem label={`${t('menu.edit.redo')} (Ctrl+Y)`} disabled={!canRedo} onClick={() => handleAction(redo)} />
+              <MenuDivider />
+              <MenuItem label={t('menu.edit.delete')} disabled={!selectedNodeId} onClick={() => handleAction(handleDeleteSelected)} />
+            </Dropdown>
+          </div>
+
+          {/* AXIS */}
+          <div className="relative">
+            <button
+              type="button"
+              className={`px-2 py-1 rounded transition-colors ${activeMenu === 'Axis' ? 'bg-slate-700 text-white font-semibold' : 'hover:bg-slate-800'}`}
+              onClick={() => handleMenuClick('Axis')}
+            >
+              {t('menu.axis')}
+            </button>
+            <Dropdown show={activeMenu === 'Axis'}>
+              <MenuItem label={t('menu.axis.add')} onClick={() => handleAction(onAddAxis)} />
+              <MenuItem label={t('menu.axis.wizard')} onClick={() => handleAction(() => setIsWizardOpen(true))} />
+              <MenuDivider />
+              <MenuItem label={t('menu.axis.maxStop')} onClick={() => handleAction(openModal('maxStop'))} />
+            </Dropdown>
+          </div>
+
+          {/* TOOLS */}
+          <div className="relative">
+            <button
+              type="button"
+              className={`px-2 py-1 rounded transition-colors ${activeMenu === 'Tools' ? 'bg-slate-700 text-white font-semibold' : 'hover:bg-slate-800'}`}
+              onClick={() => handleMenuClick('Tools')}
+            >
+              {t('menu.tools')}
+            </button>
+            <Dropdown show={activeMenu === 'Tools'}>
+              <MenuItem label={t('menu.tools.systemCheck')} onClick={() => handleAction(openModal('systemCheck'))} />
+              <MenuItem label={t('menu.tools.camTables')} onClick={() => handleAction(() => setIsCamManagerOpen(true))} />
+              <MenuItem label={t('menu.axis.wizard')} onClick={() => handleAction(() => setIsWizardOpen(true))} />
+              <MenuItem label={t('menu.axis.maxStop')} onClick={() => handleAction(openModal('maxStop'))} />
+              <MenuDivider />
+              <MenuItem label={t('menu.tools.sharedDc')} onClick={() => handleAction(openModal('sharedDcBus'))} />
+              <MenuItem label={t('menu.tools.resonance')} onClick={() => handleAction(openModal('resonance'))} />
+              <MenuItem label={t('menu.tools.plcExport')} onClick={() => handleAction(openModal('plcExport'))} />
+              <MenuItem label={t('menu.tools.scopeTrace')} onClick={() => handleAction(openModal('scopeTrace'))} />
+              <MenuItem label={t('menu.tools.thermal')} onClick={() => handleAction(openModal('thermalSim'))} />
+              <MenuItem label={t('menu.tools.gearboxOptimizer')} onClick={() => handleAction(openModal('gearboxOptimizer'))} />
+              <MenuItem label={t('menu.tools.singleLine')} onClick={() => handleAction(openModal('singleLine'))} />
+              <MenuDivider />
+              <MenuItem label={t('menu.tools.optimusCam')} onClick={() => handleAction(openModal('optimusCam'))} />
+              <MenuItem label={t('menu.tools.fatigue')} onClick={() => handleAction(openModal('fatigue'))} />
+              <MenuItem label={t('menu.tools.directDrive')} onClick={() => handleAction(openModal('directDrive'))} />
+              <MenuItem label={t('menu.tools.scenarioCompare')} onClick={() => handleAction(openModal('scenarioCompare'))} />
+              <MenuItem label={t('menu.tools.multiSync')} onClick={() => handleAction(openModal('multiSync'))} />
+              <MenuItem label={t('menu.tools.safety')} onClick={() => handleAction(openModal('safety'))} />
+              <MenuDivider />
+              <MenuItem label={t('menu.file.notes')} onClick={() => handleAction(openModal('projectNotes'))} />
+              <MenuItem label={t('menu.tools.bom')} onClick={() => handleAction(openModal('globalBom'))} />
+            </Dropdown>
+          </div>
+
+          {/* VIEW */}
+          <div className="relative">
+            <button
+              type="button"
+              className={`px-2 py-1 rounded transition-colors ${activeMenu === 'View' ? 'bg-slate-700 text-white font-semibold' : 'hover:bg-slate-800'}`}
+              onClick={() => handleMenuClick('View')}
+            >
+              {t('menu.view')}
+            </button>
+            <Dropdown show={activeMenu === 'View'}>
+              <div className="px-3.5 py-1 text-[10px] font-bold text-slate-400 uppercase">{t('menu.view.languages')}</div>
+              <MenuItem label={t('menu.view.english')} checked={lang === 'en'} onClick={() => handleAction(() => onLangChange?.('en'))} />
+              <MenuItem label={t('menu.view.italian')} checked={lang === 'it'} onClick={() => handleAction(() => onLangChange?.('it'))} />
+              <MenuDivider />
+              <MenuItem label={t('menu.view.theme')} onClick={() => handleAction(onToggleTheme)} />
+              <MenuItem label={t('menu.view.report')} onClick={() => handleAction(openModal('technicalReport'))} />
+            </Dropdown>
+          </div>
+
+          {/* HELP */}
+          <div className="relative">
+            <button
+              type="button"
+              className={`px-2 py-1 rounded transition-colors ${activeMenu === 'Help' ? 'bg-slate-700 text-white font-semibold' : 'hover:bg-slate-800'}`}
+              onClick={() => handleMenuClick('Help')}
+            >
+              {t('menu.help')}
+            </button>
+            <Dropdown show={activeMenu === 'Help'}>
+              <MenuItem label={t('menu.help.docs')} onClick={() => handleAction(openModal('doc', { docTab: 'theory' }))} />
+              <MenuItem label={t('menu.help.shortcuts')} onClick={() => handleAction(openModal('doc', { docTab: 'shortcuts' }))} />
+              <MenuDivider />
+              <MenuItem label={t('menu.help.about')} onClick={() => handleAction(openModal('about'))} />
+            </Dropdown>
+          </div>
         </div>
 
-        {/* EDIT */}
-        <div className="relative">
-          <div className={`px-2 py-0.5 cursor-pointer rounded ${activeMenu === 'Edit' ? 'bg-blue-100 text-blue-900 font-bold' : 'hover:bg-gray-100'}`} onClick={() => handleMenuClick('Edit')}>Edit</div>
-          <Dropdown show={activeMenu === 'Edit'}>
-            <MenuItem label="Undo" disabled={!canUndo} onClick={() => handleAction(undo)} />
-            <MenuItem label="Redo" disabled={!canRedo} onClick={() => handleAction(redo)} />
-            <MenuDivider />
-            <MenuItem label="Delete Selected Item" disabled={!selectedNodeId} onClick={() => handleAction(handleDeleteSelected)} />
-          </Dropdown>
-        </div>
+        {/* Pinned Right Quick Actions */}
+        <div className="flex items-center space-x-1.5">
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              className="flex items-center space-x-1.5 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded text-[11px] text-slate-300"
+              title={t('ribbon.search')}
+            >
+              <Search size={12} className="text-sky-400" />
+              <span className="hidden md:inline">{t('ribbon.search')}</span>
+            </button>
+          )}
 
-        {/* AXIS */}
-        <div className="relative">
-          <div className={`px-2 py-0.5 cursor-pointer rounded ${activeMenu === 'Axis' ? 'bg-blue-100 text-blue-900 font-bold' : 'hover:bg-gray-100'}`} onClick={() => handleMenuClick('Axis')}>Axis</div>
-          <Dropdown show={activeMenu === 'Axis'}>
-            <MenuItem label="Add New Axis" onClick={() => handleAction(onAddAxis)} />
-            <MenuItem label="EasySize Wizard..." onClick={() => handleAction(() => setIsWizardOpen(true))} />
-            <MenuDivider />
-            <MenuItem label="Emergency Stop Analysis (Max-Stop)..." onClick={() => handleAction(onOpenMaxStop)} />
-          </Dropdown>
-        </div>
+          <button
+            type="button"
+            onClick={undo}
+            disabled={!canUndo}
+            title={`${t('ribbon.undo')} (${history.past.length})`}
+            aria-label={t('ribbon.undo')}
+            className="flex items-center space-x-0.5 p-1.5 rounded hover:bg-slate-800 disabled:opacity-30 text-slate-300"
+          >
+            <Undo2 size={14} />
+            {history.past.length > 0 && (
+              <span className="text-[9px] font-mono text-slate-400">{history.past.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={redo}
+            disabled={!canRedo}
+            title={`${t('ribbon.redo')} (${history.future.length})`}
+            aria-label={t('ribbon.redo')}
+            className="flex items-center space-x-0.5 p-1.5 rounded hover:bg-slate-800 disabled:opacity-30 text-slate-300"
+          >
+            <Redo2 size={14} />
+            {history.future.length > 0 && (
+              <span className="text-[9px] font-mono text-slate-400">{history.future.length}</span>
+            )}
+          </button>
 
-        {/* TOOLS */}
-        <div className="relative">
-          <div className={`px-2 py-0.5 cursor-pointer rounded ${activeMenu === 'Tools' ? 'bg-blue-100 text-blue-900 font-bold' : 'hover:bg-gray-100'}`} onClick={() => handleMenuClick('Tools')}>Tools</div>
-          <Dropdown show={activeMenu === 'Tools'}>
-            <MenuItem label="System Diagnostics Check" onClick={() => handleAction(onOpenSystemCheck)} />
-            <MenuItem label="Cam Tables Manager..." onClick={() => handleAction(onOpenCamManager)} />
-            <MenuItem label="EasySize Wizard..." onClick={() => handleAction(() => setIsWizardOpen(true))} />
-            <MenuItem label="Max-Stop Braking Analysis..." onClick={() => handleAction(onOpenMaxStop)} />
-            <MenuDivider />
-            <MenuItem label="Shared DC Bus Balance & Capacitors..." onClick={() => handleAction(onOpenSharedDcBus)} />
-            <MenuItem label="2-Mass Mechanical Resonance & Notch..." onClick={() => handleAction(onOpenResonance)} />
-            <MenuItem label="Direct PLC Motion Code Exporter..." onClick={() => handleAction(onOpenPlcExport)} />
-            <MenuItem label="Oscilloscope Trace (CSV) Ingestion..." onClick={() => handleAction(onOpenScopeTrace)} />
-            <MenuItem label="Dynamic 2-Body Thermal Simulation..." onClick={() => handleAction(onOpenThermalSim)} />
-            <MenuItem label="Intelligent Gearbox Optimizer (i_opt)..." onClick={() => handleAction(onOpenGearboxOptimizer)} />
-            <MenuItem label="Single-Line Diagram & Cable Sizing..." onClick={() => handleAction(onOpenSingleLine)} />
-            <MenuDivider />
-            <MenuItem label="OPTIMUS-CAM® Professional Cam & Linkage Suite..." onClick={() => handleAction(onOpenOptimusCam)} />
-            <MenuItem label="Mechanical Fatigue (ISO 3408 / 6336)..." onClick={() => handleAction(onOpenMechanicalFatigue)} />
-            <MenuItem label="Direct-Drive (Linear & Torque Motors)..." onClick={() => handleAction(onOpenDirectDrive)} />
-            <MenuItem label="Multi-Axis Electronic Cam Synchronism..." onClick={() => handleAction(onOpenMultiAxisSync)} />
-            <MenuItem label="Functional Safety & Safe Motion (ISO 13849)..." onClick={() => handleAction(onOpenFunctionalSafety)} />
-            <MenuDivider />
-            <MenuItem label="Project Notes & Documentation..." onClick={() => handleAction(onOpenProjectNotes)} />
-            <MenuItem label="Bill of Materials (BOM)..." onClick={() => handleAction(onOpenBOM)} />
-          </Dropdown>
-        </div>
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              title={t('menu.view.theme')}
+              aria-label={t('menu.view.theme')}
+              className="p-1.5 rounded hover:bg-slate-800 text-slate-300"
+            >
+              {theme === 'dark' ? <Sun size={14} className="text-amber-400" /> : <Moon size={14} className="text-sky-300" />}
+            </button>
+          )}
 
-        {/* VIEW / LANGUAGE */}
-        <div className="relative">
-          <div className={`px-2 py-0.5 cursor-pointer rounded ${activeMenu === 'View' ? 'bg-blue-100 text-blue-900 font-bold' : 'hover:bg-gray-100'}`} onClick={() => handleMenuClick('View')}>View</div>
-          <Dropdown show={activeMenu === 'View'}>
-            <div className="px-4 py-1 text-[10px] font-bold text-gray-400 uppercase">Languages</div>
-            <MenuItem label="English" checked={currentLang === 'en'} onClick={() => handleAction(() => onLangChange?.('en'))} />
-            <MenuItem label="Italiano" checked={currentLang === 'it'} onClick={() => handleAction(() => onLangChange?.('it'))} />
-            <MenuDivider />
-            <MenuItem label="Technical Report Sheet" onClick={() => handleAction(onOpenReport)} />
-          </Dropdown>
-        </div>
+          <button
+            type="button"
+            onClick={toggleSystem}
+            aria-label="Switch Unit System (SI / US)"
+            title={system === 'imperial' ? 'Unit System: Imperial (US) — Click for Metric (SI)' : 'Unit System: Metric (SI) — Click for Imperial (US)'}
+            className={`text-[11px] px-2 py-1 border rounded font-bold transition-colors ${
+              system === 'imperial'
+                ? 'bg-amber-900/50 border-amber-600/60 text-amber-200 hover:bg-amber-800/60'
+                : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            {system === 'imperial' ? 'US' : 'SI'}
+          </button>
 
-        {/* HELP */}
-        <div className="relative">
-          <div className={`px-2 py-0.5 cursor-pointer rounded ${activeMenu === 'Help' ? 'bg-blue-100 text-blue-900 font-bold' : 'hover:bg-gray-100'}`} onClick={() => handleMenuClick('Help')}>Help</div>
-          <Dropdown show={activeMenu === 'Help'}>
-            <MenuItem label="Documentation & Formulas (F1)..." onClick={() => handleAction(onOpenDoc)} />
-            <MenuItem label="Keyboard Shortcuts..." onClick={() => handleAction(onOpenDoc)} />
-            <MenuDivider />
-            <MenuItem label="About Motion-Size..." onClick={() => handleAction(onOpenAbout)} />
-          </Dropdown>
+          <button
+            type="button"
+            onClick={() => onLangChange?.(lang === 'en' ? 'it' : 'en')}
+            aria-label={t('ribbon.switchLang')}
+            className="flex items-center space-x-1 text-[11px] px-2 py-1 bg-slate-800 border border-slate-700 rounded hover:bg-slate-700 text-slate-100 font-bold"
+            title={t('ribbon.switchLang')}
+          >
+            <Globe size={12} className="text-sky-400" />
+            <span>{lang.toUpperCase()}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openModal('doc', { docTab: 'theory' })}
+            className="flex items-center space-x-1 text-[11px] px-2 py-1 bg-sky-600/20 border border-sky-500/40 rounded hover:bg-sky-600/30 text-sky-200 font-medium"
+          >
+            <HelpCircle size={13} className="text-sky-400" />
+            <span className="hidden sm:inline">{t('ribbon.help')}</span>
+          </button>
         </div>
       </div>
 
-      {/* Main Ribbon Buttons Area */}
-      <div className="flex items-center p-1 h-16 overflow-x-auto">
-        <RibbonButton icon={<File size={20} className="text-blue-600" />} label="New" onClick={onNew} />
-        <RibbonButton icon={<FolderOpen size={20} className="text-amber-600" />} label="Open" onClick={onOpen} />
-        <RibbonButton icon={<Save size={20} className="text-green-600" />} label="Save" onClick={onSave} />
-        <RibbonButton icon={<Printer size={20} className="text-gray-700" />} label="Report" onClick={onOpenReport} />
-        
-        <Separator />
-        
-        <RibbonButton icon={<Undo2 size={20} />} label="Undo" onClick={undo} disabled={!canUndo} />
-        <RibbonButton icon={<Redo2 size={20} />} label="Redo" onClick={redo} disabled={!canRedo} />
-        
-        <Separator />
-        
-        <RibbonButton icon={<PlusSquare size={20} className="text-emerald-600" />} label="Add Axis" onClick={onAddAxis} />
-        <RibbonButton icon={<SlidersHorizontal size={20} className="text-sky-600" />} label="Catalog" onClick={onOpenCatalog} />
-        <RibbonButton icon={<Table size={20} className="text-purple-600" />} label="Cam Tables" onClick={onOpenCamManager} />
-        <RibbonButton icon={<Activity size={20} className="text-blue-600" />} label="System Check" onClick={onOpenSystemCheck} highlight={true} />
-        <RibbonButton icon={<Box size={20} className="text-indigo-600" />} label="Project Notes" onClick={onOpenProjectNotes} />
-        <RibbonButton icon={<Boxes size={20} className="text-teal-600" />} label="Global BOM" onClick={onOpenBOM} />
-        <RibbonButton icon={<StopCircle size={20} className="text-red-600" />} label="Max-Stop" onClick={onOpenMaxStop} />
+      {/* Ribbon Tab Strip */}
+      <div className="flex items-center justify-between px-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-xs select-none">
+        <div role="tablist" className="flex items-center space-x-1 pt-1">
+          {ribbonTabs.map((tab) => {
+            const active = activeRibbonTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveRibbonTab(tab.id)}
+                className={`px-3 py-1.5 rounded-t-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-400 border-t-2 border-t-sky-600 border-x border-slate-200 dark:border-slate-700 -mb-px'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
 
-        <Separator />
-
-        {/* Advanced Mechatronics Suite */}
-        <RibbonButton icon={<BatteryCharging size={20} className="text-emerald-600" />} label="Shared DC" onClick={onOpenSharedDcBus} />
-        <RibbonButton icon={<Waves size={20} className="text-blue-600" />} label="2-Mass Res" onClick={onOpenResonance} />
-        <RibbonButton icon={<Code size={20} className="text-indigo-600" />} label="PLC Export" onClick={onOpenPlcExport} />
-        <RibbonButton icon={<FileSpreadsheet size={20} className="text-sky-600" />} label="Scope Trace" onClick={onOpenScopeTrace} />
-        <RibbonButton icon={<Thermometer size={20} className="text-orange-600" />} label="Thermal Sim" onClick={onOpenThermalSim} />
-        <RibbonButton icon={<Sparkles size={20} className="text-purple-600" />} label="i_opt Solver" onClick={onOpenGearboxOptimizer} />
-        <RibbonButton icon={<GitBranch size={20} className="text-cyan-600" />} label="Single-Line" onClick={onOpenSingleLine} />
-        
-        {/* Machine Dynamics & Safety */}
-        <RibbonButton icon={<ShieldAlert size={20} className="text-amber-600" />} label="Fatigue" onClick={onOpenMechanicalFatigue} />
-        <RibbonButton icon={<Cpu size={20} className="text-blue-600" />} label="Direct Drive" onClick={onOpenDirectDrive} />
-        <RibbonButton icon={<Scissors size={20} className="text-purple-600" />} label="Multi Sync" onClick={onOpenMultiAxisSync} />
-        <RibbonButton icon={<Cog size={20} className="text-indigo-600" />} label="Optimus Cam" onClick={onOpenOptimusCam} highlight={true} />
-        <RibbonButton icon={<Lock size={20} className="text-red-600" />} label="Safe Motion" onClick={onOpenFunctionalSafety} />
-
-        <Separator />
-
-        <RibbonButton icon={<Wand2 size={20} className="text-purple-600" />} label="EasySize Wizard" onClick={() => setIsWizardOpen(true)} highlight={true} />
-
-        {/* Right side Language and Help */}
-        <div className="ml-auto flex items-center space-x-3 pr-2">
-          <button 
-            onClick={() => onLangChange?.(currentLang === 'en' ? 'it' : 'en')}
-            className="flex items-center space-x-1 text-xs px-2 py-1 bg-white border border-gray-300 rounded hover:bg-gray-100 shadow-sm text-gray-700 font-bold"
-            title="Switch Language (EN / IT)"
+        {/* Always-accessible high-frequency pills */}
+        <div className="flex items-center space-x-2 py-1">
+          <button
+            type="button"
+            onClick={openModal('systemCheck')}
+            className="flex items-center space-x-1 px-2.5 py-1 rounded-md bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 hover:bg-sky-100 text-[11px] font-bold"
           >
-            <Globe size={13} className="text-blue-600" />
-            <span>{currentLang === 'en' ? 'EN' : 'IT'}</span>
+            <Activity size={13} className="text-sky-600 dark:text-sky-400" />
+            <span>{t('ribbon.systemCheck')}</span>
           </button>
-
-          <button 
-            onClick={onOpenDoc}
-            className="flex items-center space-x-1 text-xs px-2 py-1 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100 text-blue-800 font-medium"
+          <button
+            type="button"
+            onClick={() => setIsWizardOpen(true)}
+            className="flex items-center space-x-1 px-2.5 py-1 rounded-md bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-purple-800 dark:text-purple-200 hover:bg-purple-100 text-[11px] font-bold"
           >
-            <HelpCircle size={14} className="text-blue-600" />
-            <span>Help (F1)</span>
+            <Wand2 size={13} className="text-purple-600 dark:text-purple-400" />
+            <span>{t('ribbon.wizard')}</span>
           </button>
         </div>
       </div>
-    </div>
+
+      {/* Tab Content Toolbar (Clean, zero horizontal clipping) */}
+      <div className="flex items-center px-2.5 py-1.5 bg-white dark:bg-slate-900 overflow-x-auto gap-1">
+        {activeRibbonTab === 'project' && (
+          <>
+            <RibbonButton icon={<File size={18} className="text-blue-600" />} label={t('ribbon.new')} onClick={onNew} />
+            <RibbonButton icon={<FolderOpen size={18} className="text-amber-600" />} label={t('ribbon.open')} onClick={onOpen} />
+            <RibbonButton icon={<Save size={18} className="text-emerald-600" />} label={t('ribbon.save')} onClick={onSave} />
+            <Separator />
+            <RibbonButton icon={<PlusSquare size={18} className="text-emerald-600" />} label={t('ribbon.addAxis')} onClick={onAddAxis} />
+            <RibbonButton icon={<Wand2 size={18} className="text-purple-600" />} label={t('ribbon.wizard')} onClick={() => setIsWizardOpen(true)} highlight />
+            <Separator />
+            <RibbonButton icon={<Box size={18} className="text-indigo-600" />} label={t('ribbon.notes')} onClick={openModal('projectNotes')} />
+            <RibbonButton icon={<Boxes size={18} className="text-teal-600" />} label={t('ribbon.bom')} onClick={openModal('globalBom')} />
+            <RibbonButton icon={<Printer size={18} className="text-slate-700 dark:text-slate-300" />} label={t('ribbon.report')} onClick={openModal('technicalReport')} />
+          </>
+        )}
+
+        {activeRibbonTab === 'sizing' && (
+          <>
+            <RibbonButton icon={<SlidersHorizontal size={18} className="text-sky-600" />} label={t('ribbon.catalog')} onClick={openModal('catalog')} highlight />
+            <RibbonButton icon={<Sparkles size={18} className="text-purple-600" />} label={t('ribbon.iOpt')} onClick={openModal('gearboxOptimizer')} />
+            <RibbonButton icon={<Cpu size={18} className="text-blue-600" />} label={t('ribbon.directDrive')} onClick={openModal('directDrive')} />
+            <RibbonButton icon={<Columns size={18} className="text-indigo-600" />} label={t('ribbon.scenarioCompare')} onClick={openModal('scenarioCompare')} />
+            <Separator />
+            <RibbonButton icon={<BatteryCharging size={18} className="text-emerald-600" />} label={t('ribbon.sharedDc')} onClick={openModal('sharedDcBus')} />
+            <RibbonButton icon={<GitBranch size={18} className="text-cyan-600" />} label={t('ribbon.singleLine')} onClick={openModal('singleLine')} />
+          </>
+        )}
+
+        {activeRibbonTab === 'dynamics' && (
+          <>
+            <RibbonButton icon={<Thermometer size={18} className="text-orange-600" />} label={t('ribbon.thermal')} onClick={openModal('thermalSim')} />
+            <RibbonButton icon={<Waves size={18} className="text-blue-600" />} label={t('ribbon.resonance')} onClick={openModal('resonance')} />
+            <RibbonButton icon={<ShieldAlert size={18} className="text-amber-600" />} label={t('ribbon.fatigue')} onClick={openModal('fatigue')} />
+            <Separator />
+            <RibbonButton icon={<StopCircle size={18} className="text-red-600" />} label={t('ribbon.maxStop')} onClick={openModal('maxStop')} />
+            <RibbonButton icon={<Lock size={18} className="text-red-600" />} label={t('ribbon.safeMotion')} onClick={openModal('safety')} />
+          </>
+        )}
+
+        {activeRibbonTab === 'cam' && (
+          <>
+            <RibbonButton icon={<Table size={18} className="text-purple-600" />} label={t('ribbon.camTables')} onClick={() => setIsCamManagerOpen(true)} />
+            <RibbonButton icon={<Cog size={18} className="text-indigo-600" />} label={t('ribbon.optimusCam')} onClick={openModal('optimusCam')} highlight />
+            <RibbonButton icon={<Scissors size={18} className="text-purple-600" />} label={t('ribbon.multiSync')} onClick={openModal('multiSync')} />
+          </>
+        )}
+
+        {activeRibbonTab === 'export' && (
+          <>
+            <RibbonButton icon={<Activity size={18} className="text-blue-600" />} label={t('ribbon.systemCheck')} onClick={openModal('systemCheck')} highlight />
+            <RibbonButton icon={<FileSpreadsheet size={18} className="text-sky-600" />} label={t('ribbon.scopeTrace')} onClick={openModal('scopeTrace')} />
+            <Separator />
+            <RibbonButton icon={<Code size={18} className="text-indigo-600" />} label={t('ribbon.plcExport')} onClick={openModal('plcExport')} />
+            <RibbonButton icon={<Boxes size={18} className="text-teal-600" />} label={t('ribbon.bom')} onClick={openModal('globalBom')} />
+            <RibbonButton icon={<Printer size={18} className="text-slate-700 dark:text-slate-300" />} label={t('ribbon.report')} onClick={openModal('technicalReport')} />
+          </>
+        )}
+      </div>
+    </header>
   );
 };

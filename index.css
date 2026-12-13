@@ -1,11 +1,91 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme {
-  --color-win-bg: #f0f0f0;
+  --color-win-bg: #f1f5f9;
   --color-win-panel: #ffffff;
-  --color-win-border: #d1d5db;
-  --color-win-blue: #0078d7;
-  --color-win-hover: #e5f3ff;
-  --color-win-select: #cce8ff;
-  --text-xxs: 0.65rem;
+  --color-win-border: #cbd5e1;
+  --color-win-blue: #0284c7;
+  --color-win-hover: #e0f2fe;
+  --color-win-select: #bae6fd;
+  --text-xxs: 0.6875rem;
+}
+
+:root {
+  --surface-canvas: #f1f5f9;
+  --surface-panel: #ffffff;
+  --surface-subtle: #f8fafc;
+  --border-default: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --accent-primary: #0284c7;
+}
+
+[data-theme="dark"] {
+  --surface-canvas: #090d16;
+  --surface-panel: #0f172a;
+  --surface-subtle: #1e293b;
+  --border-default: #334155;
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --accent-primary: #38bdf8;
+}
+
+html, body {
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native desktop-feel thin scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+/* Clean Print / PDF export styling */
+@media print {
+  html, body, #root {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  #app-chrome,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  .printable-report {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .print-break-inside-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }

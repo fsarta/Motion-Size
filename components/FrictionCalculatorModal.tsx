@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, HelpCircle, Database, RotateCcw } from 'lucide-react';
+import { Database, RotateCcw } from 'lucide-react';
 import { UnitInput, InputGroup, Select } from './Common';
-import { FrictionPair, FRICTION_DB } from '../utils/constants';
+import { FRICTION_DB } from '../utils/constants';
+import { ModalShell } from './ui/ModalShell';
 
 interface FrictionCalculatorModalProps {
   isOpen: boolean;
@@ -56,7 +57,7 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
              setCondition(defaultItem.condition);
         }
     }
-  }, [isOpen, initialValue]);
+  }, [isOpen, initialValue, mat1]);
 
   // Auto-select children when parent changes
   useEffect(() => {
@@ -66,8 +67,7 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
   }, [mat1, availableMat2, mat2]);
 
   useEffect(() => {
-      // Cast condition to any to avoid TS error: Argument of type 'string' is not assignable to parameter of type '"Dry" | "Lubricated" | "Greased"'
-      if (mat1 && mat2 && !availableConditions.includes(condition as any)) {
+      if (mat1 && mat2 && !availableConditions.includes(condition as 'Dry' | 'Lubricated' | 'Greased')) {
           setCondition(availableConditions[0] || '');
       }
   }, [mat1, mat2, availableConditions, condition]);
@@ -103,23 +103,35 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
 
   const currentDbItem = FRICTION_DB.find(i => i.material1 === mat1 && i.material2 === mat2 && i.condition === condition);
 
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center backdrop-blur-[1px]">
-      <div className="bg-win-bg w-[800px] h-[500px] shadow-2xl border border-gray-400 flex flex-col text-xs font-sans">
-        {/* Window Header */}
-        <div className="h-8 bg-gradient-to-r from-gray-100 to-gray-200 border-b border-gray-300 flex items-center justify-between px-2 select-none">
-          <div className="font-bold text-gray-700 pl-2">
-            {title || 'Friction Coefficient Calculator'}
-          </div>
-          <div className="flex items-center space-x-1">
-             <HelpCircle size={16} className="text-blue-600 cursor-pointer" />
-             <button onClick={onClose} className="hover:bg-red-500 hover:text-white p-1 rounded-sm"><X size={16} /></button>
-          </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title={title || 'Friction Coefficient Calculator'}
+      icon={<RotateCcw size={16} />}
+      iconBgClass="bg-sky-600 text-white"
+      maxWidthClass="max-w-4xl"
+      bodyClassName="flex-1 flex flex-col md:flex-row overflow-y-auto p-0 bg-slate-50 dark:bg-slate-900"
+      footer={
+        <div className="flex justify-end space-x-2 w-full">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 rounded text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => onAccept(customCoeff.toString())}
+            className="px-5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded text-xs font-bold shadow-xs"
+          >
+            Accept
+          </button>
         </div>
-
-        <div className="flex-1 bg-win-bg flex overflow-hidden">
+      }
+    >
+      <div className="flex flex-1 overflow-hidden">
            
            {/* Left: Input / Calculator Section */}
            <div className="w-[450px] p-4 border-r border-gray-300 flex flex-col overflow-y-auto">
@@ -127,15 +139,15 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
               {/* Database Selection Group */}
               <div 
                 className={`mb-4 p-3 border rounded-sm transition-all duration-200
-                  ${mode === 'database' ? 'bg-white border-blue-300 shadow-sm' : 'bg-gray-50 border-gray-200 opacity-80'}
+                  ${mode === 'database' ? 'bg-white dark:bg-slate-800 border-sky-400 dark:border-sky-600 shadow-sm' : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 opacity-85'}
                 `}
                 onClick={() => setMode('database')}
               >
-                 <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-1">
-                    <h4 className={`font-bold flex items-center ${mode === 'database' ? 'text-blue-700' : 'text-gray-600'}`}>
+                 <div className="flex items-center justify-between mb-3 border-b border-slate-200 dark:border-slate-700 pb-1">
+                    <h4 className={`font-bold flex items-center ${mode === 'database' ? 'text-sky-700 dark:text-sky-400' : 'text-slate-600 dark:text-slate-400'}`}>
                         <Database size={12} className="mr-1.5"/> Material Database
                     </h4>
-                    {mode === 'database' && <span className="text-[10px] text-blue-600 font-semibold bg-blue-50 px-1.5 rounded">Active</span>}
+                    {mode === 'database' && <span className="text-[10px] text-sky-700 dark:text-sky-300 font-semibold bg-sky-50 dark:bg-sky-950/60 px-1.5 rounded">Active</span>}
                  </div>
 
                  <div className="space-y-2 pl-1">
@@ -144,7 +156,7 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
                           value={mat1} 
                           options={uniqueMat1} 
                           onChange={(e) => setMat1(e.target.value)} 
-                          className={mode !== 'database' ? 'text-gray-500 bg-gray-50' : ''}
+                          className={mode !== 'database' ? 'opacity-70' : ''}
                        />
                     </InputGroup>
                     <InputGroup label="Material 2">
@@ -152,7 +164,7 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
                           value={mat2} 
                           options={availableMat2} 
                           onChange={(e) => setMat2(e.target.value)} 
-                          className={mode !== 'database' ? 'text-gray-500 bg-gray-50' : ''}
+                          className={mode !== 'database' ? 'opacity-70' : ''}
                        />
                     </InputGroup>
                     <InputGroup label="Condition">
@@ -160,19 +172,19 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
                           value={condition} 
                           options={availableConditions} 
                           onChange={(e) => setCondition(e.target.value)} 
-                          className={mode !== 'database' ? 'text-gray-500 bg-gray-50' : ''}
+                          className={mode !== 'database' ? 'opacity-70' : ''}
                        />
                     </InputGroup>
 
                     {/* DB Reference Values */}
-                    <div className="mt-2 pt-2 border-t border-gray-100 grid grid-cols-2 gap-2">
-                         <div className="flex justify-between bg-gray-50 px-2 py-1 border border-gray-200 rounded-sm">
-                            <span className="text-gray-500">Static µ:</span>
-                            <span className="font-semibold text-gray-700">{currentDbItem?.staticCoeff ?? '-'}</span>
+                    <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-700 grid grid-cols-2 gap-2">
+                         <div className="flex justify-between bg-slate-50 dark:bg-slate-900 px-2 py-1 border border-slate-200 dark:border-slate-700 rounded-sm">
+                            <span className="text-slate-500 dark:text-slate-400">Static µ:</span>
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">{currentDbItem?.staticCoeff ?? '-'}</span>
                          </div>
-                         <div className={`flex justify-between px-2 py-1 border rounded-sm ${mode === 'database' ? 'bg-blue-50 border-blue-200' : 'bg-gray-50 border-gray-200'}`}>
-                            <span className="text-gray-500">Kinetic µ:</span>
-                            <span className="font-bold text-gray-800">{currentDbItem?.kineticCoeff ?? '-'}</span>
+                         <div className={`flex justify-between px-2 py-1 border rounded-sm ${mode === 'database' ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800' : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700'}`}>
+                            <span className="text-slate-500 dark:text-slate-400">Kinetic µ:</span>
+                            <span className="font-bold text-slate-800 dark:text-slate-100">{currentDbItem?.kineticCoeff ?? '-'}</span>
                          </div>
                     </div>
                  </div>
@@ -181,15 +193,15 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
               {/* Force Calculator Group */}
               <div 
                 className={`mb-4 p-3 border rounded-sm transition-all duration-200
-                  ${mode === 'force' ? 'bg-white border-blue-300 shadow-sm' : 'bg-gray-50 border-gray-200 opacity-80'}
+                  ${mode === 'force' ? 'bg-white dark:bg-slate-800 border-sky-400 dark:border-sky-600 shadow-sm' : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 opacity-85'}
                 `}
                 onClick={() => setMode('force')}
               >
-                 <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-1">
-                    <h4 className={`font-bold flex items-center ${mode === 'force' ? 'text-blue-700' : 'text-gray-600'}`}>
+                 <div className="flex items-center justify-between mb-3 border-b border-slate-200 dark:border-slate-700 pb-1">
+                    <h4 className={`font-bold flex items-center ${mode === 'force' ? 'text-sky-700 dark:text-sky-400' : 'text-slate-600 dark:text-slate-400'}`}>
                         <RotateCcw size={12} className="mr-1.5"/> Calculate from Forces
                     </h4>
-                    {mode === 'force' && <span className="text-[10px] text-blue-600 font-semibold bg-blue-50 px-1.5 rounded">Active</span>}
+                    {mode === 'force' && <span className="text-[10px] text-sky-700 dark:text-sky-300 font-semibold bg-sky-50 dark:bg-sky-950/60 px-1.5 rounded">Active</span>}
                  </div>
                  
                  <div className="space-y-2 pl-1">
@@ -213,7 +225,7 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
               </div>
 
               {/* Result / Manual Override */}
-              <div className="mt-auto bg-gray-100 p-3 border-t border-gray-300">
+              <div className="mt-auto bg-slate-100 dark:bg-slate-800/80 p-3 border-t border-slate-300 dark:border-slate-700">
                  <InputGroup label="Result (µ)">
                     <UnitInput 
                       type="factor" 
@@ -221,7 +233,7 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
                       onChange={handleManualChange} 
                     />
                  </InputGroup>
-                 <div className="text-[10px] text-gray-500 italic text-right mt-1">
+                 <div className="text-[10px] text-slate-500 dark:text-slate-400 italic text-right mt-1">
                     {mode === 'database' && "Value from Material Database"}
                     {mode === 'force' && "Value calculated from Forces"}
                     {mode === 'manual' && "User Manual Input"}
@@ -231,15 +243,16 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
            </div>
 
            {/* Right: Visualization */}
-           <div className="flex-1 p-4 bg-white flex flex-col items-center justify-center relative select-none">
+           <div className="flex-1 p-4 bg-white dark:bg-slate-900 flex flex-col items-center justify-center relative select-none">
               
               {/* Formula */}
-              <div className="absolute top-4 right-4 bg-white/90 p-2 border border-gray-200 shadow-sm rounded text-lg font-serif">
-                 <span>µ = <div className="inline-block text-center align-middle"><div className="border-b border-black">F<sub>f</sub></div><div>N</div></div></span>
+              <div className="absolute top-4 right-4 bg-white/90 dark:bg-slate-800/90 p-2 border border-slate-200 dark:border-slate-700 shadow-sm rounded text-lg font-serif text-slate-800 dark:text-slate-100">
+                 <span>µ = <div className="inline-block text-center align-middle"><div className="border-b border-current">F<sub>f</sub></div><div>N</div></div></span>
               </div>
 
               {/* Diagram */}
-              <svg width="250" height="200" viewBox="0 0 250 200" className="mt-8">
+              <div className="mt-8 p-4 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 [&_svg_line[stroke='black']]:dark:stroke-slate-300 [&_svg_path[stroke='black']]:dark:stroke-slate-300 [&_svg_rect[stroke='black']]:dark:stroke-slate-300 [&_svg_rect[fill='#e5f3ff']]:dark:fill-sky-900/60 [&_svg_text]:dark:fill-slate-200">
+              <svg width="250" height="200" viewBox="0 0 250 200">
                   {/* Ground */}
                   <line x1="20" y1="150" x2="230" y2="150" stroke="black" strokeWidth="2" />
                   <path d="M20,150 L230,150" stroke="black" strokeWidth="1" />
@@ -265,7 +278,7 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
 
                   {/* Friction Force Ff */}
                   <line x1="80" y1="150" x2="30" y2="150" stroke="blue" strokeWidth="2" markerEnd="url(#arrow-blue)" />
-                  <text x="40" y="140" fill="blue" fontWeight="bold">F<sub>f</sub></text>
+                  <text x="36" y="140" fill="blue" fontWeight="bold">F<tspan dy="3" fontSize="9">f</tspan></text>
 
                   {/* Definitions */}
                   <defs>
@@ -280,15 +293,9 @@ export const FrictionCalculatorModal: React.FC<FrictionCalculatorModalProps> = (
                     </marker>
                   </defs>
               </svg>
+              </div>
            </div>
         </div>
-
-        {/* Footer */}
-        <div className="h-10 bg-gray-100 border-t border-gray-300 flex items-center justify-end px-4 space-x-2">
-           <button onClick={() => onAccept(customCoeff.toString())} className="px-6 py-1 bg-white border border-gray-300 hover:border-blue-400 hover:bg-blue-50 rounded shadow-sm">Accept</button>
-           <button onClick={onClose} className="px-6 py-1 bg-white border border-gray-300 hover:border-gray-400 rounded shadow-sm">Cancel</button>
-        </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

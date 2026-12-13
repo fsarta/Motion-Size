@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { Select } from '../Common';
-import { TreeNode } from '../../types';
+import { TreeNode, NodeParameters } from '../../types';
 import { Plus, X } from 'lucide-react';
 
 interface DynAxis {
@@ -11,8 +11,31 @@ interface DynAxis {
   isFixed?: boolean;
 }
 
-const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDof, config }: { params: any, onUpdate: (p: any) => void, axes: TreeNode[], robotType: string, currentDof: number, config: any }) => {
-  const configList: DynAxis[] = params.dynamicAxes || [];
+interface RobotConfigItem {
+  allowedDof?: number[];
+  defaultDof?: number;
+  isDynamic?: boolean;
+  getJoints: (d: number) => string[];
+  image: React.ReactNode;
+  desc: string;
+}
+
+const DynamicKinematicsBuilder = ({
+  params,
+  onUpdate,
+  axes,
+  robotType,
+  currentDof,
+  config
+}: {
+  params: NodeParameters;
+  onUpdate: (p: Record<string, unknown>) => void;
+  axes: TreeNode[];
+  robotType: string;
+  currentDof: number;
+  config: RobotConfigItem;
+}) => {
+  const configList: DynAxis[] = Array.isArray(params.dynamicAxes) ? (params.dynamicAxes as DynAxis[]) : [];
 
   // Initialize or re-initialize dynamicAxes when robot type or DOF changes
   useEffect(() => {
@@ -27,7 +50,7 @@ const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDo
       }));
       onUpdate({ dynamicAxes: initialAxes, _lastRobotType: robotType, _lastDof: currentDof });
     }
-  }, [robotType, currentDof]);
+  }, [robotType, currentDof, params._lastRobotType, params._lastDof, config, onUpdate]);
 
   if (params._lastRobotType !== robotType || params._lastDof !== currentDof) {
     return null; // Wait for useEffect to sync state before rendering
@@ -77,8 +100,8 @@ const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDo
     updateList(configList.filter(a => a.id !== id));
   };
 
-  const updateAxis = (id: string, field: keyof DynAxis, value: any) => {
-    let newList = [...configList];
+  const updateAxis = (id: string, field: keyof DynAxis, value: string) => {
+    const newList = [...configList];
     const index = newList.findIndex(a => a.id === id);
     if (index === -1) return;
     
@@ -108,30 +131,31 @@ const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDo
       {axes.length > 0 && (
         <div className="flex justify-end">
           <button 
+            type="button"
             onClick={autoMapAll}
-            className="text-xs px-2.5 py-1 bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 rounded font-medium"
+            className="text-xs px-2.5 py-1 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 rounded font-medium"
           >
             Auto-Map Group Axes to Robot Joints
           </button>
         </div>
       )}
-      <div className="bg-white border border-gray-200 rounded p-4 space-y-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded p-4 space-y-3">
         {configList.map((ax, idx) => (
-          <div key={ax.id} className={`flex items-center space-x-2 ${ax.type === 'prime' ? 'pl-8 border-l-2 border-blue-200' : ''} ${ax.type === 'aux' ? '-mx-2 px-2 py-1.5 bg-gray-50 rounded border border-gray-100' : ''}`}>
+          <div key={ax.id} className={`flex items-center space-x-2 ${ax.type === 'prime' ? 'pl-8 border-l-2 border-sky-200 dark:border-sky-800' : ''} ${ax.type === 'aux' ? '-mx-2 px-2 py-1.5 bg-slate-50 dark:bg-slate-800/70 rounded border border-slate-200 dark:border-slate-700' : ''}`}>
             
             <div className="w-32 shrink-0">
               {ax.type === 'prime' ? (
-                <div className="text-xs font-bold text-gray-500">{ax.logicalJoint}' (Prime)</div>
+                <div className="text-xs font-bold text-slate-500 dark:text-slate-400">{ax.logicalJoint}' (Prime)</div>
               ) : ax.type === 'aux' ? (
-                <div className="text-xs font-bold text-gray-500">Auxiliary</div>
+                <div className="text-xs font-bold text-slate-500 dark:text-slate-400">Auxiliary</div>
               ) : (
-                <div className="text-sm font-medium text-gray-700">{ax.logicalJoint}</div>
+                <div className="text-sm font-medium text-slate-700 dark:text-slate-200">{ax.logicalJoint}</div>
               )}
             </div>
 
             <div className="flex-1">
               <select 
-                className="w-full border border-gray-300 rounded p-1 text-sm bg-white"
+                className="w-full border border-slate-300 dark:border-slate-600 rounded p-1 text-sm bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                 value={ax.physicalAxisId}
                 onChange={(e) => updateAxis(ax.id, 'physicalAxisId', e.target.value)}
               >
@@ -144,8 +168,10 @@ const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDo
 
             {ax.type === 'main' && (
               <button 
+                type="button"
+                aria-label="Add Prime (Slave) Axis"
                 onClick={() => addAxis('prime', ax.logicalJoint, idx)}
-                className="p-1 hover:bg-blue-50 text-blue-600 rounded"
+                className="p-1 hover:bg-sky-50 dark:hover:bg-sky-900/50 text-sky-600 dark:text-sky-400 rounded"
                 title="Add Prime (Slave) Axis"
               >
                 <Plus size={16} />
@@ -154,8 +180,10 @@ const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDo
 
             {!ax.isFixed && (
               <button 
+                type="button"
+                aria-label="Remove Axis"
                 onClick={() => removeAxis(ax.id)}
-                className="p-1 hover:bg-red-50 text-red-500 rounded"
+                className="p-1 hover:bg-rose-50 dark:hover:bg-rose-900/50 text-rose-500 dark:text-rose-400 rounded"
                 title="Remove Axis"
               >
                 <X size={16} />
@@ -167,8 +195,9 @@ const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDo
 
       <div className="flex space-x-2">
         <button 
+          type="button"
           onClick={() => addAxis('aux', 'Aux')}
-          className="flex-1 py-1.5 bg-gray-100 hover:bg-gray-200 border border-gray-300 rounded text-xs font-medium text-gray-700"
+          className="flex-1 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded text-xs font-medium text-slate-700 dark:text-slate-200"
         >
           Add Auxiliary Axis
         </button>
@@ -177,9 +206,9 @@ const DynamicKinematicsBuilder = ({ params, onUpdate, axes, robotType, currentDo
   );
 };
 
-export const RoboticKinematicsForm = ({ params, onUpdate, groupNode }: { params: any, onUpdate: (p: any) => void, groupNode: TreeNode }) => {
-  const robotType = params.robotType || 'Scara';
-  const dof = params.dof;
+export const RoboticKinematicsForm = ({ params, onUpdate, groupNode }: { params: NodeParameters, onUpdate: (p: Record<string, unknown>) => void, groupNode: TreeNode }) => {
+  const robotType = String(params.robotType || 'Scara');
+  const dof = typeof params.dof === 'number' ? params.dof : undefined;
 
   const handleRobotTypeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     onUpdate({ robotType: e.target.value, dof: undefined });
@@ -254,17 +283,16 @@ export const RoboticKinematicsForm = ({ params, onUpdate, groupNode }: { params:
 
   const config = robotConfigs[robotType] || robotConfigs['Scara'];
   const currentDof = dof ?? (config.defaultDof || config.getJoints(0).length);
-  const activeJoints = config.getJoints(currentDof);
 
 
 
   return (
     <div className="flex space-x-6 h-full p-4">
       <div className="w-1/2 space-y-4">
-        <h3 className="text-sm font-bold text-gray-700 border-b pb-2">Kinematics Configuration</h3>
+        <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700 pb-2">Kinematics Configuration</h3>
         
         <div>
-          <label className="block text-xs font-medium text-gray-600 mb-1">Robot Type</label>
+          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">Robot Type</label>
           <div className="flex space-x-2">
             <div className="flex-1">
               <Select 
@@ -278,18 +306,18 @@ export const RoboticKinematicsForm = ({ params, onUpdate, groupNode }: { params:
                 <Select 
                   value={currentDof.toString()} 
                   onChange={handleDofChange} 
-                  options={config.allowedDof.map(d => d.toString())}
+                  options={config.allowedDof.map((d: number) => d.toString())}
                 />
               </div>
             )}
           </div>
         </div>
         
-        <div className="p-3 bg-blue-50 border border-blue-200 text-sm text-blue-800 rounded">
+        <div className="p-3 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sm text-sky-900 dark:text-sky-200 rounded">
           {config.desc}
         </div>
 
-        <div className="mt-4 border border-gray-200 rounded p-4 flex justify-center items-center bg-white" style={{ height: '250px' }}>
+        <div className="mt-4 border border-slate-200 dark:border-slate-700 rounded p-4 flex justify-center items-center bg-white dark:bg-slate-900 [&_svg]:dark:stroke-sky-400" style={{ height: '250px' }}>
           <div className="w-48 h-48">
             {config.image}
           </div>
@@ -297,13 +325,13 @@ export const RoboticKinematicsForm = ({ params, onUpdate, groupNode }: { params:
       </div>
 
       <div className="w-1/2">
-        <h3 className="text-sm font-bold text-gray-700 border-b pb-2 mb-4">Map Joints to Project Axes</h3>
-        <p className="text-xs text-gray-500 mb-4">
+        <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200 border-b border-slate-200 dark:border-slate-700 pb-2 mb-4">Map Joints to Project Axes</h3>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
           Assign a physical axis from this group to each mechanical joint of the selected robot.
         </p>
 
         {axes.length === 0 ? (
-          <div className="p-4 bg-yellow-50 text-yellow-800 border border-yellow-200 rounded text-sm">
+          <div className="p-4 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 rounded text-sm">
             There are no axes in this group. Add axes to map them to robot joints.
           </div>
         ) : (

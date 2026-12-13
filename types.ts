@@ -1,23 +1,60 @@
 
-import { z } from 'zod';
 
 export type NodeType = 'group' | 'axis' | 'mechanism' | 'gearbox' | 'motor_drive';
 
 export interface AxisParameters {
   // System Data
+  axisName?: string;
   axisUsage?: 'Rotary' | 'Linear';
   loadType?: 'Continuous' | 'Intermittent';
   supplyVoltage?: number;
   ambientTemp?: number;
-  
-  // Mechanism
+  altitude?: number;
+  motionDirection?: string;
+
+  // Mechanism & Kinematics
   mechanismType?: string;
+  massLoad?: number;
+  slideMass?: number;
+  beltMass?: number;
+  rackMass?: number;
+  chainMass?: number;
+  cwMass?: number;
+  feedConstant?: number;
+  screwLead?: number;
+  screwDiameter?: number;
+  screwLength?: number;
   screwInertia?: number;
+  driverDiameter?: number;
   driverInertia?: number;
+  drivenDiameter?: number;
+  drivenInertia?: number;
+  pinionPCD?: number;
+  pinionDiameter?: number;
+  pinionInertia?: number;
+  sprocketPCD?: number;
+  sprocketInertia?: number;
+  drivingRollerDia?: number;
+  drivingInertia?: number;
+  crankInertia?: number;
+  crankRadius?: number;
+  rodLength?: number;
   rotatingInertia?: number;
   transInertia?: number;
+  transEfficiency?: number;
+  transAddTorque?: number;
   mechanismEfficiency?: number;
   kineticFriction?: number;
+  frictionCoeff?: number;
+  frictionForce?: number;
+  frictionTorque?: number;
+  inclineAngle?: number;
+  externalForce?: number;
+  externalTorque?: number;
+  screwSupport?: string;
+  gearModule?: number;
+  gearTeeth?: number;
+  rackFaceWidth?: number;
 
   // Gearbox
   gearboxVendor?: string;
@@ -34,7 +71,8 @@ export interface AxisParameters {
   gearboxMaxAxialForce?: number;
   gearboxTorsionalRigidity?: number;
   gearboxOutputShaftDiameter?: number;
-  
+  gearboxServiceLife?: number;
+
   // Motor
   motorVendor?: string;
   motorModel?: string;
@@ -73,7 +111,7 @@ export interface AxisParameters {
   brakeInertia?: number;
   allowableInertiaRatio?: number;
 
-  // Drive
+  // Drive & Cabling
   driveVendor?: string;
   driveModel?: string;
   driveSupplyVoltage?: number;
@@ -84,22 +122,52 @@ export interface AxisParameters {
   driveRatedCurrent?: number;
   driveDimensions?: { width: number; height: number; depth: number };
   driveWeight?: number;
-  
+  cableLength?: number;
+  cableCrossSection?: number;
+
   // Motion Profile
   profileType?: ProfileType;
   masterAxis?: string;
   gearRatioNum?: number;
   gearRatioDen?: number;
+  camTableId?: string;
   motionProfileData?: string; // JSON string of MotionSegment[]
+  roboticKinematicsData?: string;
+  pathPlannerData?: string;
+  cycleMin?: number;
+  cycleMax?: number;
+  camTableName?: string;
+  pinionTeeth?: number;
 }
 
 export interface GroupParameters {
+  groupName?: string;
   infeedPeakPower?: number;
   infeedContinuousPower?: number;
+  infeedVendor?: string;
+  infeedModel?: string;
   busVoltage?: number;
+  nominalBusVoltage?: number;
   regenCapacity?: number;
-  // Any other group params
+  brakingResistorOhm?: number;
+  brakingResistorPower?: number;
+  brakingChopperVoltage?: number;
+  externalBusCapacitance?: number;
+  electricityCostPerKwh?: number;
+  operatingHoursPerYear?: number;
+  cycleTime?: number;
+  configuration?: string;
+  supplyPhase?: number;
+  projectTitle?: string;
+  projectAuthor?: string;
+  projectCompany?: string;
+  projectDate?: string;
+  projectNotes?: string;
+  robotType?: string;
+  dof?: number;
 }
+
+export type NodeParameters = AxisParameters & GroupParameters & Record<string, unknown>;
 
 export interface TreeNode {
   id: string;
@@ -108,7 +176,7 @@ export interface TreeNode {
   type: NodeType;
   children?: TreeNode[];
   expanded?: boolean;
-  parameters?: AxisParameters & GroupParameters & Record<string, any>;
+  parameters?: NodeParameters;
 }
 
 export type CamMotionLaw = 'Straight Line' | 'Poly5' | 'Sine' | 'Modified Sine' | 'Modified Trapezoid' | 'Cycloidal' | 'Poly7';

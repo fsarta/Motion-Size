@@ -24,6 +24,12 @@ import { DirectDriveModal } from "./components/modals/DirectDriveModal";
 import { MultiAxisSyncModal } from "./components/modals/MultiAxisSyncModal";
 import { FunctionalSafetyModal } from "./components/modals/FunctionalSafetyModal";
 import { OptimusCamModal } from "./components/modals/OptimusCamModal";
+import { ScenarioCompareModal } from "./components/modals/ScenarioCompareModal";
+import { ErrorBoundary } from "./components/ui/ErrorBoundary";
+import { InteractiveChart } from "./components/ui/InteractiveChart";
+import { I18nProvider } from "./i18n/I18nContext";
+import { UnitSystemProvider } from "./utils/unitSystem";
+import { ToastProvider } from "./components/ui/Toast";
 import { initialData } from "./initialData";
 import { getFullMotorCatalog, getFullDriveCatalog, getFullGearboxCatalog } from "./catalogData";
 
@@ -92,5 +98,68 @@ describe("Complete UI Render Verification", () => {
     expect(renderToString(<MultiAxisSyncModal isOpen={true} onClose={() => {}} data={initialData} />)).toContain("Multi-Axis Synchronism");
     expect(renderToString(<FunctionalSafetyModal isOpen={true} onClose={() => {}} selectedAxis={axisNode} />)).toContain("Functional Safety");
     expect(renderToString(<OptimusCamModal isOpen={true} onClose={() => {}} />)).toContain("OPTIMUS-CAM");
+  });
+
+  it("renders UI and technical modals without raw LaTeX leaks", () => {
+    const axisNode = initialData[0]?.children?.[0] || initialData[0];
+    const motor = getFullMotorCatalog()[0];
+    const samples = [
+      renderToString(<App />),
+      renderToString(<TechnicalReportModal isOpen={true} onClose={() => {}} data={initialData} />),
+      renderToString(<ComponentDatasheetModal isOpen={true} onClose={() => {}} type="motor" motor={motor} appliedRadialForce={250} />),
+      renderToString(<CatalogExplorerModal isOpen={true} onClose={() => {}} />),
+      renderToString(<SharedDcBusModal isOpen={true} onClose={() => {}} data={initialData} />),
+      renderToString(<MechanicalResonanceModal isOpen={true} onClose={() => {}} selectedAxis={axisNode} />)
+    ];
+    const rawLatexRe = /\$[^{}\s$][^$]*\$|\\(?:varnothing|mu|Omega|eta|times|phi|tau|omega|alpha|beta|gamma|delta|sigma|pi|theta|lambda|sqrt|frac|O)\b/;
+    for (const html of samples) {
+      const visibleMarkup = html.replace(/<!--[\s\S]*?-->/g, '');
+      expect(visibleMarkup).not.toMatch(rawLatexRe);
+    }
+  });
+
+  it("renders ScenarioCompareModal, ErrorBoundary, and oscilloscope InteractiveChart cleanly", () => {
+    const axisNode = initialData[0]?.children?.[0] || initialData[0];
+
+    const compareHtml = renderToString(
+      <I18nProvider>
+        <UnitSystemProvider>
+          <ToastProvider>
+            <ScenarioCompareModal
+              isOpen={true}
+              onClose={() => {}}
+              selectedAxis={axisNode}
+              data={initialData}
+              camTables={[]}
+            />
+          </ToastProvider>
+        </UnitSystemProvider>
+      </I18nProvider>
+    );
+    expect(compareHtml).toContain("A: Current Axis Config");
+    expect(compareHtml).toContain("Direct-Drive");
+
+    const healthyHtml = renderToString(
+      <I18nProvider>
+        <ErrorBoundary>
+          <div>Healthy Workspace Child</div>
+        </ErrorBoundary>
+      </I18nProvider>
+    );
+    expect(healthyHtml).toContain("Healthy Workspace Child");
+    expect(ErrorBoundary.getDerivedStateFromError(new Error("Boom"))).toEqual({
+      hasError: true,
+      errorMessage: "Boom"
+    });
+
+    const chartHtml = renderToString(
+      <InteractiveChart
+        xLabel="Time"
+        xValues={[0, 0.5, 1.0]}
+        series={[{ id: "vel", label: "Velocity", color: "#2563eb", unit: "mm/s", values: [0, 100, 0] }]}
+      />
+    );
+    expect(chartHtml).toContain("Cursors A/B");
+    expect(chartHtml).toContain("SVG");
   });
 });

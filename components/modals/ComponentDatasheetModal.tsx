@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
-import { X, Printer, Download, Zap, Cog, Cpu, ShieldCheck, Gauge, Ruler, Layers, AlertCircle, CheckCircle } from 'lucide-react';
+import React, { useEffect, useState, useMemo } from 'react';
+import { Printer, Zap, Cog, Cpu, ShieldCheck, Ruler, AlertCircle, CheckCircle } from 'lucide-react';
 import { MotorSpec, DriveSpec, GearboxSpec } from '../../types';
 import { calculateEquivalentBearingLife } from '../../utils/physics';
+import { ModalShell } from '../ui/ModalShell';
 
 interface ComponentDatasheetModalProps {
   isOpen: boolean;
@@ -26,6 +27,12 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'electrical' | 'mechanical' | 'drawings'>('overview');
 
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab('overview');
+    }
+  }, [isOpen, type]);
+
   const motorBearingLife = useMemo(() => {
     if (!motor) return null;
     return calculateEquivalentBearingLife(
@@ -34,9 +41,10 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
       motor.ratedSpeed || 3000,
       appliedRadialForce > 0 ? appliedRadialForce : (motor.maxRadialForce || 750) * 0.45,
       (motor.ratedSpeed || 3000) * 0.7,
-      'ball'
+      'ball',
+      appliedAxialForce
     );
-  }, [motor, appliedRadialForce]);
+  }, [motor, appliedRadialForce, appliedAxialForce]);
 
   const gearboxBearingLife = useMemo(() => {
     if (!gearbox) return null;
@@ -46,100 +54,115 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
       (gearbox.nominalInputSpeed || 3700) / (gearbox.ratio || 1),
       appliedRadialForce > 0 ? appliedRadialForce : (gearbox.maxRadialForce || 1650) * 0.45,
       ((gearbox.nominalInputSpeed || 3700) / (gearbox.ratio || 1)) * 0.7,
-      'ball'
+      'ball',
+      appliedAxialForce
     );
-  }, [gearbox, appliedRadialForce]);
-
-  if (!isOpen) return null;
+  }, [gearbox, appliedRadialForce, appliedAxialForce]);
 
   const handlePrint = () => {
     window.print();
   };
 
-  const title = type === 'motor' 
-    ? `${motor?.vendor || ''} ${motor?.model || 'Servo Motor'} Technical Datasheet`
-    : type === 'drive'
-    ? `${drive?.vendor || ''} ${drive?.model || 'Servo Drive'} Technical Datasheet`
-    : `${gearbox?.vendor || ''} ${gearbox?.model || 'Gearbox'} Technical Datasheet`;
+  const title =
+    type === 'motor'
+      ? `${motor?.vendor || ''} ${motor?.model || 'Servo Motor'} Technical Datasheet`
+      : type === 'drive'
+        ? `${drive?.vendor || ''} ${drive?.model || 'Servo Drive'} Technical Datasheet`
+        : `${gearbox?.vendor || ''} ${gearbox?.model || 'Gearbox'} Technical Datasheet`;
+
+  const subtitle =
+    type === 'motor'
+      ? `Series: ${motor?.series || 'Standard'} | Class: ${motor?.insulationClass || 'Class F'} | Protection: ${motor?.protectionClass || 'IP65'}`
+      : type === 'drive'
+        ? `Series: ${drive?.series || 'Modular'} | Type: ${drive?.driveType || 'Single Axis'} | Bus: ${drive?.nominalBusVoltage || 540} VDC`
+        : `Series: ${gearbox?.series || 'Planetary'} | Ratio: ${gearbox?.ratio || 1}:1 | Backlash: ${gearbox?.backlash || 0} arcmin`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto print:p-0 print:bg-white">
-      <div className="bg-white rounded-md shadow-2xl border border-gray-400 w-full max-w-4xl max-h-[92vh] flex flex-col font-sans text-xs overflow-hidden print:border-none print:shadow-none print:max-h-none">
-        
-        {/* Header Bar */}
-        <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white px-5 py-3.5 flex justify-between items-center border-b border-slate-700 select-none print:bg-none print:text-black print:border-b-2">
-          <div className="flex items-center space-x-3">
-            <div className="p-1.5 bg-blue-600 rounded text-white shadow">
-              {type === 'motor' ? <Cpu size={18} /> : type === 'drive' ? <Zap size={18} /> : <Cog size={18} />}
-            </div>
-            <div>
-              <h2 className="text-sm font-bold tracking-tight">{title}</h2>
-              <div className="text-[10px] text-slate-300 font-mono">
-                {type === 'motor' && `Series: ${motor?.series || 'Standard'} | Class: ${motor?.insulationClass || 'Class F'} | Protection: ${motor?.protectionClass || 'IP65'}`}
-                {type === 'drive' && `Series: ${drive?.series || 'Modular'} | Type: ${drive?.driveType || 'Single Axis'} | Bus: ${drive?.nominalBusVoltage || 540} VDC`}
-                {type === 'gearbox' && `Series: ${gearbox?.series || 'Planetary'} | Ratio: ${gearbox?.ratio || 1}:1 | Backlash: ${gearbox?.backlash || 0} arcmin`}
-              </div>
-            </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title={title}
+      subtitle={subtitle}
+      icon={type === 'motor' ? <Cpu size={18} /> : type === 'drive' ? <Zap size={18} /> : <Cog size={18} />}
+      iconBgClass="bg-sky-600 text-white"
+      maxWidthClass="max-w-4xl"
+      printable={true}
+      bodyClassName="flex-1 flex flex-col overflow-hidden p-0"
+      headerActions={
+        <button
+          type="button"
+          onClick={handlePrint}
+          className="flex items-center space-x-1.5 bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded font-bold shadow-xs text-xs transition-colors"
+          title="Print or Save as PDF"
+        >
+          <Printer size={13} />
+          <span>Print / PDF</span>
+        </button>
+      }
+      footer={
+        <div className="flex justify-between items-center w-full text-xs text-slate-600 dark:text-slate-300">
+          <div>
+            Data sourced from certified vendor engineering catalogs (ISO / DIN nominal ratings).
           </div>
-          <div className="flex items-center space-x-2 print:hidden">
-            <button
-              onClick={handlePrint}
-              className="flex items-center space-x-1.5 bg-slate-700 hover:bg-slate-600 text-white px-3 py-1.5 rounded font-bold shadow text-xs transition-colors"
-              title="Print or Save as PDF"
-            >
-              <Printer size={13} />
-              <span>Print / PDF</span>
-            </button>
-            <button onClick={onClose} className="p-1.5 hover:bg-slate-700 rounded text-slate-300 hover:text-white transition-colors">
-              <X size={18} />
-            </button>
-          </div>
-        </div>
-
-        {/* Navigation Tabs (Screen only) */}
-        <div className="bg-slate-100 border-b border-gray-300 px-5 flex space-x-6 text-xs font-semibold print:hidden">
           <button
-            onClick={() => setActiveTab('overview')}
-            className={`py-2.5 border-b-2 transition-colors ${activeTab === 'overview' ? 'border-blue-600 text-blue-700 font-bold' : 'border-transparent text-gray-600 hover:text-gray-900'}`}
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded font-semibold text-xs"
           >
-            Overview & Ratings
+            Close
           </button>
-          {type === 'motor' && (
-            <>
-              <button
-                onClick={() => setActiveTab('electrical')}
-                className={`py-2.5 border-b-2 transition-colors ${activeTab === 'electrical' ? 'border-blue-600 text-blue-700 font-bold' : 'border-transparent text-gray-600 hover:text-gray-900'}`}
-              >
-                Electrical Characteristics
-              </button>
-              <button
-                onClick={() => setActiveTab('mechanical')}
-                className={`py-2.5 border-b-2 transition-colors ${activeTab === 'mechanical' ? 'border-blue-600 text-blue-700 font-bold' : 'border-transparent text-gray-600 hover:text-gray-900'}`}
-              >
-                Mechanical Dimensions & Shaft Loading
-              </button>
-            </>
-          )}
-          {type === 'drive' && (
-            <button
-              onClick={() => setActiveTab('electrical')}
-              className={`py-2.5 border-b-2 transition-colors ${activeTab === 'electrical' ? 'border-blue-600 text-blue-700 font-bold' : 'border-transparent text-gray-600 hover:text-gray-900'}`}
-            >
-              Electrical & Interfaces
-            </button>
-          )}
-          {type === 'gearbox' && (
-            <button
-              onClick={() => setActiveTab('mechanical')}
-              className={`py-2.5 border-b-2 transition-colors ${activeTab === 'mechanical' ? 'border-blue-600 text-blue-700 font-bold' : 'border-transparent text-gray-600 hover:text-gray-900'}`}
-            >
-              Kinematics, Backlash & Rigidity
-            </button>
-          )}
         </div>
+      }
+    >
+      {/* Navigation Tabs (Screen only) */}
+      <div className="bg-slate-100 dark:bg-slate-800/70 border-b border-slate-300 dark:border-slate-700 px-5 flex space-x-6 text-xs font-semibold print:hidden shrink-0">
+        <button
+          type="button"
+          onClick={() => setActiveTab('overview')}
+          className={`py-2.5 border-b-2 transition-colors ${activeTab === 'overview' ? 'border-sky-600 text-sky-700 dark:text-sky-300 font-bold' : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
+        >
+          Overview & Ratings
+        </button>
+        {type === 'motor' && (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('electrical')}
+              className={`py-2.5 border-b-2 transition-colors ${activeTab === 'electrical' ? 'border-sky-600 text-sky-700 dark:text-sky-300 font-bold' : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
+            >
+              Electrical Characteristics
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('mechanical')}
+              className={`py-2.5 border-b-2 transition-colors ${activeTab === 'mechanical' ? 'border-sky-600 text-sky-700 dark:text-sky-300 font-bold' : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
+            >
+              Mechanical Dimensions & Shaft Loading
+            </button>
+          </>
+        )}
+        {type === 'drive' && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('electrical')}
+            className={`py-2.5 border-b-2 transition-colors ${activeTab === 'electrical' ? 'border-sky-600 text-sky-700 dark:text-sky-300 font-bold' : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
+          >
+            Electrical & Interfaces
+          </button>
+        )}
+        {type === 'gearbox' && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('mechanical')}
+            className={`py-2.5 border-b-2 transition-colors ${activeTab === 'mechanical' ? 'border-sky-600 text-sky-700 dark:text-sky-300 font-bold' : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
+          >
+            Kinematics, Backlash & Rigidity
+          </button>
+        )}
+      </div>
 
-        {/* Content Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
+      {/* Content Body */}
+      <div className="p-6 overflow-y-auto flex-1 space-y-6 print:p-0 print:overflow-visible">
 
           {/* MOTOR DATASHEET */}
           {type === 'motor' && motor && (
@@ -180,9 +203,9 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
                   <table className="w-full text-left border-collapse text-xs">
                     <tbody className="divide-y divide-gray-200">
                       <tr className="hover:bg-slate-50">
-                        <td className="p-2.5 font-semibold text-gray-700 w-1/3">Rated Voltage ($U_N$)</td>
+                        <td className="p-2.5 font-semibold text-gray-700 w-1/3">Rated Voltage (Uₙ)</td>
                         <td className="p-2.5 font-mono text-gray-900">{motor.ratedVoltage || 400} V AC</td>
-                        <td className="p-2.5 font-semibold text-gray-700 w-1/3">Rated Power ($P_N$)</td>
+                        <td className="p-2.5 font-semibold text-gray-700 w-1/3">Rated Power (Pₙ)</td>
                         <td className="p-2.5 font-mono text-gray-900">{motor.ratedPower} kW ({((motor.ratedPower || 1) * 1.341).toFixed(2)} HP)</td>
                       </tr>
                       <tr className="hover:bg-slate-50">
@@ -216,9 +239,9 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
                         <td className="p-2.5 font-mono text-gray-900">{motor.thermalTimeConstant || 25} min</td>
                       </tr>
                       <tr className="hover:bg-slate-50">
-                        <td className="p-2.5 font-semibold text-gray-700">Motor Efficiency ($\eta$)</td>
+                        <td className="p-2.5 font-semibold text-gray-700">Motor Efficiency (η)</td>
                         <td className="p-2.5 font-mono text-gray-900">{motor.efficiency}%</td>
-                        <td className="p-2.5 font-semibold text-gray-700">Power Factor ($\cos\phi$)</td>
+                        <td className="p-2.5 font-semibold text-gray-700">Power Factor (cos φ)</td>
                         <td className="p-2.5 font-mono text-gray-900">{motor.powerFactor}</td>
                       </tr>
                       <tr className="hover:bg-slate-50">
@@ -247,7 +270,7 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
                         <td className="p-2.5 font-semibold text-gray-700 w-1/3">Motor Flange Size</td>
                         <td className="p-2.5 font-mono text-gray-900">{motor.flangeSize || 100} mm square</td>
                         <td className="p-2.5 font-semibold text-gray-700 w-1/3">Shaft Dimensions</td>
-                        <td className="p-2.5 font-mono text-gray-900">$\varnothing${motor.shaftDiameter || 19} mm $\times$ {motor.shaftLength || 40} mm</td>
+                        <td className="p-2.5 font-mono text-gray-900">Ø{motor.shaftDiameter || 19} mm × {motor.shaftLength || 40} mm</td>
                       </tr>
                       <tr className="hover:bg-slate-50">
                         <td className="p-2.5 font-semibold text-gray-700">Keyway Style</td>
@@ -274,7 +297,7 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
                         </td>
                         <td className="p-2.5 font-semibold text-gray-700">Allowable Load Inertia Ratio</td>
                         <td className="p-2.5 font-mono text-gray-900 font-bold text-emerald-800">
-                          $J_L / J_M \le {motor.allowableInertiaRatio || 10}:1$
+                          Jₗ / Jₘ ≤ {motor.allowableInertiaRatio || 10}:1
                         </td>
                       </tr>
                     </tbody>
@@ -373,7 +396,7 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
 
                 <div className="bg-purple-50 border border-purple-200 p-3 rounded">
                   <div className="text-[10px] uppercase font-bold text-purple-800">DC Bus Capacitance</div>
-                  <div className="text-xl font-mono font-bold text-purple-900 mt-0.5">{drive.internalBusCapacitance || 220} <span className="text-xs font-normal">$\mu$F</span></div>
+                  <div className="text-xl font-mono font-bold text-purple-900 mt-0.5">{drive.internalBusCapacitance || 220} <span className="text-xs font-normal">μF</span></div>
                   <div className="text-[9px] text-purple-600 mt-1">Nominal V_DC: {drive.nominalBusVoltage || 540} V</div>
                 </div>
               </div>
@@ -396,11 +419,11 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
                       <td className="p-2.5 font-mono text-gray-900">{drive.pwmFrequency} kHz (Max {drive.maxPwmFrequency || 16} kHz)</td>
                       <td className="p-2.5 font-semibold text-gray-700">Internal Braking Chopper</td>
                       <td className="p-2.5 font-mono text-gray-900">
-                        {drive.hasInternalChopper ? `Yes (Min R: ${drive.minBrakeResistor || 30} $\Omega$)` : 'External unit'}
+                        {drive.hasInternalChopper ? `Yes (Min R: ${drive.minBrakeResistor || 30} Ω)` : 'External unit'}
                       </td>
                     </tr>
                     <tr className="hover:bg-slate-50">
-                      <td className="p-2.5 font-semibold text-gray-700">Dimensions ($W \times H \times D$)</td>
+                      <td className="p-2.5 font-semibold text-gray-700">Dimensions (W × H × D)</td>
                       <td className="p-2.5 font-mono text-gray-900">
                         {drive.dimensions ? `${drive.dimensions.width} × ${drive.dimensions.height} × ${drive.dimensions.depth} mm` : '50 × 380 × 270 mm'}
                       </td>
@@ -450,11 +473,11 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
                 <div className="bg-emerald-50 border border-emerald-200 p-3 rounded">
                   <div className="text-[10px] uppercase font-bold text-emerald-800">Torsional Backlash</div>
                   <div className="text-xl font-mono font-bold text-emerald-900 mt-0.5">{gearbox.backlash} <span className="text-xs font-normal">arcmin</span></div>
-                  <div className="text-[9px] text-emerald-600 mt-1">Reduced: {gearbox.reducedBacklash || gearbox.backlash - 2} arcmin</div>
+                  <div className="text-[9px] text-emerald-600 mt-1">Reduced: {gearbox.reducedBacklash ?? Math.max(0, gearbox.backlash - 2)} arcmin</div>
                 </div>
 
                 <div className="bg-purple-50 border border-purple-200 p-3 rounded">
-                  <div className="text-[10px] uppercase font-bold text-purple-800">Input Inertia ($J_1$)</div>
+                  <div className="text-[10px] uppercase font-bold text-purple-800">Input Inertia (J₁)</div>
                   <div className="text-xl font-mono font-bold text-purple-900 mt-0.5">{gearbox.inertia} <span className="text-xs font-normal">kg·cm²</span></div>
                   <div className="text-[9px] text-purple-600 mt-1">Weight: {gearbox.mass || 1.8} kg</div>
                 </div>
@@ -554,21 +577,6 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
           )}
 
         </div>
-
-        {/* Footer */}
-        <div className="bg-slate-50 border-t border-gray-300 px-5 py-3 flex justify-between items-center text-xs text-gray-600 print:hidden">
-          <div>
-            Data sourced from certified vendor engineering catalogs. All values refer to standard ambient conditions (20°C / 1000m).
-          </div>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 rounded font-semibold text-gray-800 transition-colors"
-          >
-            Close
-          </button>
-        </div>
-
-      </div>
-    </div>
+    </ModalShell>
   );
 };

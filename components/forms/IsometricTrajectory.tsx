@@ -1,5 +1,18 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useId, useState, useMemo, useRef } from 'react';
 import { RefreshCw } from 'lucide-react';
+
+export interface TrajectoryPoint {
+  name?: string;
+  x: number;
+  y: number;
+  z: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
+  vel?: number;
+  blend?: number;
+  segmentType?: string;
+}
 
 export const IsometricTrajectory = ({ 
   pathData, 
@@ -8,7 +21,7 @@ export const IsometricTrajectory = ({
   envelope = { x: 500, y: 500, z: 500 },
   tcpOffset = { x: 0, y: 0, z: 0 }
 }: { 
-  pathData: any[], 
+  pathData: TrajectoryPoint[], 
   showVelocityHeatmap?: boolean,
   scrubTime?: number,
   envelope?: { x: number, y: number, z: number },
@@ -23,6 +36,7 @@ export const IsometricTrajectory = ({
   
   const svgRef = useRef<SVGSVGElement>(null);
   const lastMouseRef = useRef({ x: 0, y: 0 });
+  const gradPrefix = useId().replace(/:/g, '');
 
   const handleMouseDown = (e: React.MouseEvent) => {
     setIsDragging(true);
@@ -177,8 +191,8 @@ export const IsometricTrajectory = ({
            const p1 = mapToSvg(project(i*scale, j*scale, 0).u, project(i*scale, j*scale, 0).v);
            const p2 = mapToSvg(project(i*scale, (j+100)*scale, 0).u, project(i*scale, (j+100)*scale, 0).v);
            const p3 = mapToSvg(project((i+100)*scale, j*scale, 0).u, project((i+100)*scale, j*scale, 0).v);
-           gridLines.push({ x1: p1.cx, y1: p1.cy, x2: p2.cx, y2: p2.cy });
-           gridLines.push({ x1: p1.cx, y1: p1.cy, x2: p3.cx, y2: p3.cy });
+           gridLines.push({ id: `gv-${i}-${j}`, x1: p1.cx, y1: p1.cy, x2: p2.cx, y2: p2.cy });
+           gridLines.push({ id: `gh-${i}-${j}`, x1: p1.cx, y1: p1.cy, x2: p3.cx, y2: p3.cy });
        }
     }
 
@@ -199,13 +213,12 @@ export const IsometricTrajectory = ({
       return { ...p, ...mapped, sx: shadowMapped.cx, sy: shadowMapped.cy };
     });
 
-    const dist3D = (p1: any, p2: any) => Math.sqrt((p1.x-p2.x)**2 + (p1.y-p2.y)**2 + (p1.z-p2.z)**2);
+    const dist3D = (p1: { x: number; y: number; z: number }, p2: { x: number; y: number; z: number }) =>
+      Math.sqrt((p1.x - p2.x) ** 2 + (p1.y - p2.y) ** 2 + (p1.z - p2.z) ** 2);
 
     let standardPathString = '';
     const heatmapPaths: { d: string, id: string, x1: number, y1: number, x2: number, y2: number, stops: {offset:string, color:string}[] }[] = [];
-    
-    const gradPrefix = Math.random().toString(36).substr(2, 6);
-    const maxVel = Math.max(0.001, ...scaledData.map((p: any) => parseFloat(p.vel) || 0));
+    const maxVel = Math.max(0.001, ...scaledData.map((p) => Number(p.vel) || 0));
     
     // HSL: 120 (Green) -> 0 (Red)
     const getHeatColor = (v: number) => {
@@ -229,8 +242,8 @@ export const IsometricTrajectory = ({
        const projP = mapToSvg(project(p.x, p.y, p.z).u, project(p.x, p.y, p.z).v);
        const projPrev = mapToSvg(project(pPrevRaw.x, pPrevRaw.y, pPrevRaw.z).u, project(pPrevRaw.x, pPrevRaw.y, pPrevRaw.z).v);
        
-       const velP = parseFloat(p.vel) || 0;
-       const velPrev = parseFloat(pPrevRaw.vel) || 0;
+       const velP = Number(p.vel) || 0;
+       const velPrev = Number(pPrevRaw.vel) || 0;
 
        // Generate 5 stops to force SVG to interpolate through the HSL spectrum instead of muddy RGB
        const stops = [];
@@ -253,7 +266,7 @@ export const IsometricTrajectory = ({
            heatmapPaths.push({ ...segGradient, d: `M ${cursor.cx} ${cursor.cy} L ${projP.cx} ${projP.cy}` });
            cursor = projP;
        } else {
-           const r = parseFloat(p.blend) || 0;
+           const r = Number(p.blend) || 0;
            if (r <= 0) {
                standardPathString += `L ${projP.cx} ${projP.cy} `;
                heatmapPaths.push({ ...segGradient, d: `M ${cursor.cx} ${cursor.cy} L ${projP.cx} ${projP.cy}` });
@@ -328,9 +341,9 @@ export const IsometricTrajectory = ({
         const py = currentSeg.p0.y + (currentSeg.p1.y - currentSeg.p0.y) * segT;
         const pz = currentSeg.p0.z + (currentSeg.p1.z - currentSeg.p0.z) * segT;
         
-        const rx = (parseFloat(currentSeg.p0.rx) || 0) + ((parseFloat(currentSeg.p1.rx) || 0) - (parseFloat(currentSeg.p0.rx) || 0)) * segT;
-        const ry = (parseFloat(currentSeg.p0.ry) || 0) + ((parseFloat(currentSeg.p1.ry) || 0) - (parseFloat(currentSeg.p0.ry) || 0)) * segT;
-        const rz = (parseFloat(currentSeg.p0.rz) || 0) + ((parseFloat(currentSeg.p1.rz) || 0) - (parseFloat(currentSeg.p0.rz) || 0)) * segT;
+        const rx = (Number(currentSeg.p0.rx) || 0) + ((Number(currentSeg.p1.rx) || 0) - (Number(currentSeg.p0.rx) || 0)) * segT;
+        const ry = (Number(currentSeg.p0.ry) || 0) + ((Number(currentSeg.p1.ry) || 0) - (Number(currentSeg.p0.ry) || 0)) * segT;
+        const rz = (Number(currentSeg.p0.rz) || 0) + ((Number(currentSeg.p1.rz) || 0) - (Number(currentSeg.p0.rz) || 0)) * segT;
 
         // Apply TCP Offset
         // Convert rx, ry, rz to radians
@@ -395,7 +408,7 @@ export const IsometricTrajectory = ({
     }
 
     return { points: svgPoints, standardPathString, heatmapPaths, viewBox: viewBoxStr, grid: gridLines, axes: ax, envBox, scrubPoint, scrubTriad };
-  }, [pathData, azimuth, elevation, zoom, pan, envelope, scrubTime, tcpOffset]);
+  }, [pathData, azimuth, elevation, zoom, pan, envelope, scrubTime, tcpOffset, gradPrefix]);
 
   if (!axes) return null;
 
@@ -485,11 +498,17 @@ export const IsometricTrajectory = ({
         )}
       </svg>
       
-      <div className="absolute top-2 right-2 flex flex-col items-end space-y-2 opacity-30 group-hover:opacity-100 transition-opacity">
-        <div className="text-[10px] text-gray-500 font-medium bg-white/90 px-2 py-1 rounded shadow-sm border border-gray-100">
+      <div className="absolute top-2 right-2 flex flex-col items-end space-y-2 opacity-40 group-hover:opacity-100 transition-opacity">
+        <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium bg-white/90 dark:bg-slate-800/90 px-2 py-1 rounded shadow-sm border border-slate-200 dark:border-slate-700">
           Drag to rotate • Scroll to zoom
         </div>
-        <button onClick={resetView} className="bg-white/90 p-1.5 rounded shadow-sm border border-gray-100 text-gray-500 hover:text-blue-600 hover:bg-blue-50 transition-colors" title="Reset View">
+        <button
+          type="button"
+          onClick={resetView}
+          aria-label="Reset 3D View"
+          className="bg-white/90 dark:bg-slate-800/90 p-1.5 rounded shadow-sm border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-slate-700 transition-colors"
+          title="Reset View"
+        >
           <RefreshCw size={14} />
         </button>
       </div>

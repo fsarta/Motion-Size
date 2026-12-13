@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { X, HelpCircle, Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Calculator, Plus, Trash2 } from 'lucide-react';
 import { UnitInput, InputGroup, Select } from './Common';
 import { InertiaComponent, MATERIALS, DEFAULT_INERTIA_ROW, calculateInertiaPhysics } from '../utils/physics';
+import { ModalShell } from './ui/ModalShell';
 
 interface InertiaCalculatorModalProps {
   isOpen: boolean;
@@ -11,18 +12,37 @@ interface InertiaCalculatorModalProps {
   title: string;
 }
 
-export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({ 
-  isOpen, 
-  onClose, 
+export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
+  isOpen,
+  onClose,
   onAccept,
+  initialValue,
   title
 }) => {
   const [components, setComponents] = useState<InertiaComponent[]>([
-     calculateInertiaPhysics({ ...DEFAULT_INERTIA_ROW, id: Date.now().toString() })
+    calculateInertiaPhysics({ ...DEFAULT_INERTIA_ROW, id: Date.now().toString() })
   ]);
   const [selectedId, setSelectedId] = useState<string>(components[0].id);
 
-  const updateComponent = (id: string, field: keyof InertiaComponent, value: any) => {
+  useEffect(() => {
+    if (isOpen && initialValue !== undefined) {
+      const parsed = parseFloat(initialValue);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const seed: InertiaComponent = {
+          ...DEFAULT_INERTIA_ROW,
+          id: 'initial-spec',
+          name: 'Imported Load',
+          type: 'User Spec.',
+          inertia: parsed,
+          mass: 0
+        };
+        setComponents([seed]);
+        setSelectedId(seed.id);
+      }
+    }
+  }, [isOpen, initialValue]);
+
+  const updateComponent = (id: string, field: keyof InertiaComponent, value: string | number) => {
     setComponents(prev => prev.map(c => {
       if (c.id !== id) return c;
       
@@ -52,11 +72,10 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
              // Assume volume matches mass/density? Or just update inertia.
              // Let's just update inertia based on new mass and geometry
              const r_offset_m = updated.r_offset / 1000;
-             const d1_m = updated.d1 / 1000; 
+             const d1_m = updated.d1 / 1000;
              const d2_m = updated.d2 / 1000;
-             const l_m = updated.l / 1000; 
+             const l_m = updated.l / 1000;
              const w_m = updated.w / 1000;
-             const h_m = updated.h / 1000;
              
              let I_cm_si = 0;
              if (updated.type === 'Solid Cylinder') {
@@ -103,56 +122,70 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
   const totalMass = components.reduce((acc, curr) => acc + (curr.mass * curr.quantity), 0); // Total mass of system
   const totalVolume = components.reduce((acc, curr) => acc + (curr.volume * curr.quantity), 0);
 
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center backdrop-blur-[1px]">
-      <div className="bg-win-bg w-[900px] h-[750px] shadow-2xl border border-gray-400 flex flex-col text-xs font-sans">
-        {/* Window Header */}
-        <div className="h-8 bg-gradient-to-r from-gray-100 to-gray-200 border-b border-gray-300 flex items-center justify-between px-2 select-none">
-          <div className="font-bold text-gray-700 pl-2">
-            {title || 'Inertia Calculator'}
-          </div>
-          <div className="flex items-center space-x-1">
-             <HelpCircle size={16} className="text-blue-600 cursor-pointer" />
-             <button onClick={onClose} className="hover:bg-red-500 hover:text-white p-1 rounded-sm"><X size={16} /></button>
-          </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title={title || 'Inertia Calculator'}
+      icon={<Calculator size={16} />}
+      iconBgClass="bg-sky-600 text-white"
+      maxWidthClass="max-w-5xl"
+      bodyClassName="flex-1 flex flex-col overflow-hidden p-0 bg-slate-50 dark:bg-slate-900"
+      footer={
+        <div className="flex justify-end space-x-2 w-full">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 hover:bg-slate-100 rounded text-xs font-medium"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => onAccept(totalInertia.toString())}
+            className="px-5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded text-xs font-bold shadow-xs"
+          >
+            Accept
+          </button>
         </div>
+      }
+    >
+      <div className="flex-1 flex flex-col overflow-hidden">
 
         {/* Grid Area */}
-        <div className="h-[200px] bg-gray-100 border-b border-gray-300 overflow-hidden flex flex-col">
-          <div className="bg-white border-b border-gray-300 grid grid-cols-[20px_1fr_100px_60px_60px_140px_160px_30px] font-semibold text-gray-700">
-             <div className="p-1 bg-gray-100 border-r border-gray-300"></div>
-             <div className="p-1 border-r border-gray-300">Component Name</div>
-             <div className="p-1 border-r border-gray-300">Type</div>
-             <div className="p-1 border-r border-gray-300">Quantity</div>
-             <div className="p-1 border-r border-gray-300">Ratio</div>
-             <div className="p-1 border-r border-gray-300">Mass</div>
-             <div className="p-1 border-r border-gray-300">Inertia</div>
+        <div className="h-[200px] bg-slate-100 dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 overflow-hidden flex flex-col">
+          <div className="bg-white dark:bg-slate-900 border-b border-slate-300 dark:border-slate-700 grid grid-cols-[20px_1fr_100px_60px_60px_140px_160px_30px] font-semibold text-slate-700 dark:text-slate-200">
+             <div className="p-1 bg-slate-100 dark:bg-slate-800 border-r border-slate-300 dark:border-slate-700"></div>
+             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Component Name</div>
+             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Type</div>
+             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Quantity</div>
+             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Ratio</div>
+             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Mass</div>
+             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Inertia</div>
              <div className="p-1"></div>
           </div>
-          <div className="flex-1 overflow-y-auto bg-white">
+          <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-900">
             {components.map((comp) => (
               <div 
                 key={comp.id}
                 onClick={() => setSelectedId(comp.id)}
-                className={`grid grid-cols-[20px_1fr_100px_60px_60px_140px_160px_30px] border-b border-gray-100 cursor-pointer hover:bg-win-hover
-                  ${selectedId === comp.id ? 'bg-win-select text-black' : 'text-gray-800'}
+                className={`grid grid-cols-[20px_1fr_100px_60px_60px_140px_160px_30px] border-b border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-sky-50/70 dark:hover:bg-sky-950/40
+                  ${selectedId === comp.id ? 'bg-sky-100/80 dark:bg-sky-950/60 text-slate-900 dark:text-white' : 'text-slate-800 dark:text-slate-200'}
                 `}
               >
-                 <div className="bg-gray-50 border-r border-gray-200 flex items-center justify-center text-gray-500">
-                   {selectedId === comp.id && <div className="w-0 h-0 border-t-[4px] border-t-transparent border-l-[6px] border-l-black border-b-[4px] border-b-transparent"></div>}
+                 <div className="bg-slate-50 dark:bg-slate-800/70 border-r border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400">
+                   {selectedId === comp.id && <div className="w-0 h-0 border-t-[4px] border-t-transparent border-l-[6px] border-l-sky-600 dark:border-l-sky-400 border-b-[4px] border-b-transparent"></div>}
                  </div>
-                 <div className="p-1 border-r border-gray-200">
+                 <div className="p-1 border-r border-slate-200 dark:border-slate-700">
                    <input 
                       className="w-full bg-transparent outline-none" 
                       value={comp.name} 
                       onChange={(e) => updateComponent(comp.id, 'name', e.target.value)}
                    />
                  </div>
-                 <div className="p-1 border-r border-gray-200">
+                 <div className="p-1 border-r border-slate-200 dark:border-slate-700">
                    <select 
-                      className="w-full bg-transparent outline-none"
+                      className="w-full bg-transparent dark:bg-slate-900 outline-none"
                       value={comp.type}
                       onChange={(e) => updateComponent(comp.id, 'type', e.target.value)}
                    >
@@ -165,34 +198,34 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
                      <option>User Spec.</option>
                    </select>
                  </div>
-                 <div className="p-1 border-r border-gray-200">
+                 <div className="p-1 border-r border-slate-200 dark:border-slate-700">
                     <input className="w-full bg-transparent outline-none text-right" type="number" value={comp.quantity} onChange={e => updateComponent(comp.id, 'quantity', parseFloat(e.target.value))} />
                  </div>
-                 <div className="p-1 border-r border-gray-200">
+                 <div className="p-1 border-r border-slate-200 dark:border-slate-700">
                     <input className="w-full bg-transparent outline-none text-right" type="number" value={comp.ratio} onChange={e => updateComponent(comp.id, 'ratio', parseFloat(e.target.value))} />
                  </div>
-                 <div className="p-1 border-r border-gray-200">
+                 <div className="p-1 border-r border-slate-200 dark:border-slate-700">
                     <UnitInput 
                         value={comp.mass} 
                         onChange={(val) => updateComponent(comp.id, 'mass', val)} 
                         type="mass" 
                     />
                  </div>
-                 <div className="p-1 border-r border-gray-200 bg-blue-50">
-                    <UnitInput 
-                        value={comp.inertia} 
-                        onChange={()=>{}} 
-                        type="inertia" 
-                        readOnly 
+                 <div className={`p-1 border-r border-slate-200 dark:border-slate-700 ${comp.type === 'User Spec.' ? 'bg-amber-50 dark:bg-amber-950/30' : 'bg-sky-50/70 dark:bg-sky-950/30'}`}>
+                    <UnitInput
+                        value={comp.inertia}
+                        onChange={(val) => updateComponent(comp.id, 'inertia', val)}
+                        type="inertia"
+                        readOnly={comp.type !== 'User Spec.'}
                     />
                  </div>
                  <div className="flex items-center justify-center">
-                    <button onClick={(e) => handleDelete(e, comp.id)} className="text-gray-400 hover:text-red-500 p-1 rounded hover:bg-red-50"><Trash2 size={12}/></button>
+                    <button type="button" aria-label="Delete inertia component" onClick={(e) => handleDelete(e, comp.id)} className="text-slate-400 hover:text-rose-500 p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/50"><Trash2 size={12}/></button>
                  </div>
               </div>
             ))}
             <div 
-              className="p-1 pl-6 text-gray-400 italic cursor-pointer hover:bg-gray-50 border-b border-gray-100 flex items-center"
+              className="p-1 pl-6 text-slate-400 italic cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60 border-b border-slate-100 dark:border-slate-800 flex items-center"
               onClick={() => {
                 const newId = Date.now().toString();
                 setComponents([...components, calculateInertiaPhysics({ ...DEFAULT_INERTIA_ROW, id: newId })]);
@@ -205,32 +238,32 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
         </div>
 
         {/* Overall Summary Section (Between Grid and Details) */}
-        <div className="bg-gray-200 border-b border-gray-300 py-2 px-4 flex items-center justify-between shadow-inner">
-           <div className="text-gray-700 font-bold uppercase text-[10px] tracking-wide">Overall System Results</div>
+        <div className="bg-slate-200 dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 py-2 px-4 flex items-center justify-between shadow-inner">
+           <div className="text-slate-700 dark:text-slate-200 font-bold uppercase text-[10px] tracking-wide">Overall System Results</div>
            <div className="flex space-x-6">
               <div className="flex items-center space-x-2">
-                 <span className="font-semibold text-gray-600">Overall Volume:</span>
+                 <span className="font-semibold text-slate-600 dark:text-slate-300">Overall Volume:</span>
                  <div className="w-40"><UnitInput value={totalVolume} onChange={()=>{}} type="volume" readOnly /></div>
               </div>
               <div className="flex items-center space-x-2">
-                 <span className="font-semibold text-gray-600">Overall Mass:</span>
+                 <span className="font-semibold text-slate-600 dark:text-slate-300">Overall Mass:</span>
                  <div className="w-40"><UnitInput value={totalMass} onChange={()=>{}} type="mass" readOnly /></div>
               </div>
               <div className="flex items-center space-x-2">
-                 <span className="font-semibold text-win-blue">Overall Inertia:</span>
-                 <div className="w-48 bg-white border border-blue-300 shadow-sm"><UnitInput value={totalInertia} onChange={()=>{}} type="inertia" readOnly /></div>
+                 <span className="font-semibold text-sky-600 dark:text-sky-400">Overall Inertia:</span>
+                 <div className="w-48 bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-700 shadow-sm rounded-sm"><UnitInput value={totalInertia} onChange={()=>{}} type="inertia" readOnly /></div>
               </div>
            </div>
         </div>
 
         {/* Bottom: Detail Panel */}
-        <div className="flex-1 bg-win-bg flex overflow-hidden">
+        <div className="flex-1 bg-slate-50 dark:bg-slate-900/70 flex overflow-hidden">
            {/* Left: Inputs Section */}
-           <div className="w-[450px] p-4 border-r border-gray-300 flex flex-col overflow-y-auto">
+           <div className="w-[450px] p-4 border-r border-slate-200 dark:border-slate-700 flex flex-col overflow-y-auto">
               
               {/* Properties Section */}
               <div className="mb-4">
-                <h4 className="font-bold text-gray-700 mb-2 border-b border-gray-300 pb-0.5">Properties</h4>
+                <h4 className="font-bold text-slate-700 dark:text-slate-200 mb-2 border-b border-slate-300 dark:border-slate-700 pb-0.5">Properties</h4>
                 <div className="space-y-2 pl-2">
                    
                    {/* Height - Hidden for Spheres */}
@@ -273,7 +306,7 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
 
               {/* Density Section */}
               <div className="mb-4">
-                 <h4 className="font-bold text-gray-700 mb-2 border-b border-gray-300 pb-0.5">Density</h4>
+                 <h4 className="font-bold text-slate-700 dark:text-slate-200 mb-2 border-b border-slate-300 dark:border-slate-700 pb-0.5">Density</h4>
                  <div className="space-y-2 pl-2">
                     <InputGroup label="Material">
                        <Select 
@@ -295,7 +328,7 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
 
               {/* Result Section */}
               <div>
-                 <h4 className="font-bold text-gray-700 mb-2 border-b border-gray-300 pb-0.5">Result (Single Item)</h4>
+                 <h4 className="font-bold text-slate-700 dark:text-slate-200 mb-2 border-b border-slate-300 dark:border-slate-700 pb-0.5">Result (Single Item)</h4>
                  <div className="space-y-2 pl-2">
                     <InputGroup label="Volume">
                        <UnitInput type="volume" value={selectedComp.volume} onChange={()=>{}} readOnly />
@@ -304,7 +337,12 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
                        <UnitInput type="mass" value={selectedComp.mass} onChange={(val) => updateComponent(selectedComp.id, 'mass', val)} />
                     </InputGroup>
                     <InputGroup label="Inertia">
-                       <UnitInput type="inertia" value={selectedComp.inertia} onChange={()=>{}} readOnly />
+                       <UnitInput
+                         type="inertia"
+                         value={selectedComp.inertia}
+                         onChange={(val) => updateComponent(selectedComp.id, 'inertia', val)}
+                         readOnly={selectedComp.type !== 'User Spec.'}
+                       />
                     </InputGroup>
                  </div>
               </div>
@@ -312,29 +350,30 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
            </div>
 
            {/* Right: Visualization & Formula */}
-           <div className="flex-1 p-4 bg-white flex flex-col items-center justify-center relative select-none">
+           <div className="flex-1 p-4 bg-white dark:bg-slate-900 flex flex-col items-center justify-center relative select-none text-slate-800 dark:text-slate-200">
               
               {/* Formula Overlay */}
-              <div className="absolute top-4 right-4 bg-white/90 p-2 border border-gray-200 shadow-sm rounded text-lg font-serif">
+              <div className="absolute top-4 right-4 bg-white/90 dark:bg-slate-800/90 p-2 border border-slate-200 dark:border-slate-700 shadow-sm rounded text-lg font-serif text-slate-800 dark:text-slate-100">
                  {selectedComp.type === 'Hollow Cylinder' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-black">m(D<sub>1</sub><sup>2</sup> + D<sub>2</sub><sup>2</sup>)</div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m(D<sub>1</sub><sup>2</sup> + D<sub>2</sub><sup>2</sup>)</div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
                  ) : selectedComp.type === 'Solid Cylinder' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-black">m D<sub>1</sub><sup>2</sup></div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m D<sub>1</sub><sup>2</sup></div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
                  ) : selectedComp.type === 'Cuboid' ? (
-                   <span>I<sub>H</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-black">m(L<sup>2</sup> + W<sup>2</sup>)</div><div>12</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>H</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m(L<sup>2</sup> + W<sup>2</sup>)</div><div>12</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
                  ) : selectedComp.type === 'Solid Sphere' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-black">2 m r<sup>2</sup></div><div>5</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">2 m r<sup>2</sup></div><div>5</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
                  ) : selectedComp.type === 'Hollow Sphere' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-black">2m(R<sup>5</sup>-r<sup>5</sup>)</div><div>5(R<sup>3</sup>-r<sup>3</sup>)</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">2m(R<sup>5</sup>-r<sup>5</sup>)</div><div>5(R<sup>3</sup>-r<sup>3</sup>)</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
                  ) : selectedComp.type === 'Solid Cone' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-black">3 m r<sup>2</sup></div><div>10</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">3 m r<sup>2</sup></div><div>10</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
                  ) : (
-                   <span className="text-gray-400 text-sm">Formula unavailable for this shape</span>
+                   <span className="text-slate-400 text-sm">Formula unavailable for this shape</span>
                  )}
               </div>
 
-              {/* Diagram */}
-              <svg width="250" height="220" viewBox="0 0 250 220" className="mt-12">
+              {/* Diagram (keeps crisp light blueprint card for geometric contrast) */}
+              <div className="mt-12 p-4 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 [&_svg_line]:dark:stroke-slate-300 [&_svg_rect]:dark:stroke-slate-300 [&_svg_polyline]:dark:stroke-slate-300 [&_svg_ellipse]:dark:stroke-slate-300 [&_svg_circle]:dark:stroke-slate-300 [&_svg_path[stroke='black']]:dark:stroke-slate-300 [&_svg_text]:dark:fill-slate-200">
+              <svg width="250" height="220" viewBox="0 0 250 220">
                   
                   {/* Common Z Axis / H Axis */}
                   <line x1="50" y1="20" x2="50" y2="200" stroke="black" strokeDasharray="4,2" />
@@ -433,16 +472,11 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
                     </g>
                   )}
               </svg>
+              </div>
 
            </div>
         </div>
-
-        {/* Footer */}
-        <div className="h-10 bg-gray-100 border-t border-gray-300 flex items-center justify-end px-4 space-x-2">
-           <button onClick={() => onAccept(totalInertia.toString())} className="px-6 py-1 bg-white border border-gray-300 hover:border-blue-400 hover:bg-blue-50 rounded shadow-sm">Accept</button>
-           <button onClick={onClose} className="px-6 py-1 bg-white border border-gray-300 hover:border-gray-400 rounded shadow-sm">Cancel</button>
-        </div>
       </div>
-    </div>
+    </ModalShell>
   );
 };

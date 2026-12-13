@@ -50,13 +50,23 @@ export function parseScopeTraceCsv(
 
   const headers = headerLine.split(delimiter).map(h => h.trim().toLowerCase().replace(/['"]/g, ''));
 
-  // Detect column mapping
-  let timeIdx = headers.findIndex(h => h === 't' || h.includes('time') || h.includes('zeit') || h.includes('sec') || h.includes('ms'));
-  let posIdx = headers.findIndex(h => h === 's' || h === 'x' || h.includes('pos') || h.includes('dist') || h.includes('mm') || h.includes('deg'));
-  let velIdx = headers.findIndex(h => h === 'v' || h.includes('vel') || h.includes('speed') || h.includes('rpm') || h.includes('m/s'));
-  let torqueIdx = headers.findIndex(h => h === 't' && h !== headers[timeIdx] || h.includes('torq') || h.includes('coppia') || h.includes('nm') || h.includes('cur') || h.includes('amp'));
+  // Detect column mapping with priority for exact / word-boundary matches
+  const matchHeader = (patterns: RegExp[]) => {
+    for (const pat of patterns) {
+      const idx = headers.findIndex(h => pat.test(h));
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+  let timeIdx = matchHeader([/^t$/, /\b(time|zeit|sec)\b/, /\bms\b/, /(time|zeit)/]);
+  const posIdx = matchHeader([/^(s|x)$/, /(pos|dist|position)/, /\b(mm|deg)\b/]);
+  const velIdx = matchHeader([/^v$/, /(vel|speed)/, /\b(rpm|m\/s)\b/]);
+  const torqueIdx = headers.findIndex((h, idx) => idx !== timeIdx && (/^(torque|trq)$/.test(h) || /(torq|coppia)/.test(h) || /\b(nm|cur|amp)\b/.test(h)));
 
   if (timeIdx === -1) timeIdx = 0; // Default first column to time
+  const timeHeader = headers[timeIdx] || '';
+  const safeFeed = Math.max(0.001, fallbackFeedConstant || 10);
+  const safeRatio = Math.max(0.001, fallbackGearRatio || 1);
 
   const warnings: string[] = [];
   const rawPoints: Array<{ t: number; pos?: number; vel?: number; torque?: number }> = [];
@@ -73,7 +83,7 @@ export function parseScopeTraceCsv(
     const torque = torqueIdx !== -1 && cols[torqueIdx] !== undefined ? parseFloat(cols[torqueIdx]) : undefined;
 
     rawPoints.push({
-      t: t > 1000 ? t / 1000 : t, // Auto convert ms to seconds if values > 1000
+      t,
       pos: pos !== undefined && !isNaN(pos) ? pos : undefined,
       vel: vel !== undefined && !isNaN(vel) ? vel : undefined,
       torque: torque !== undefined && !isNaN(torque) ? torque : undefined
@@ -84,70 +94,98 @@ export function parseScopeTraceCsv(
     throw new Error('No valid numeric trace rows found in file.');
   }
 
-  // Sort by time
+  // Sort by time first, then decide globally if timestamps are in milliseconds
   rawPoints.sort((a, b) => a.t - b.t);
+  const maxT = rawPoints[rawPoints.length - 1].t;
+  const medianDt = rawPoints.length > 2
+    ? (rawPoints[rawPoints.length - 1].t - rawPoints[0].t) / (rawPoints.length - 1)
+    : 0;
+  const isMilliseconds = /\bms\b|\[ms\]|\(ms\)/.test(timeHeader) || maxT > 1000 || medianDt > 5;
+  if (isMilliseconds) {
+    for (const pt of rawPoints) pt.t = pt.t / 1000;
+  }
 
   const durationSec = rawPoints[rawPoints.length - 1].t - rawPoints[0].t;
   const dtAvg = rawPoints.length > 1 ? durationSec / (rawPoints.length - 1) : 0.01;
 
-  // Derive velocity, acceleration, and torque where missing
+  // Derive velocity, acceleration, position, and torque where missing
   const points: ParsedTracePoint[] = [];
-  let sumVelSq = 0;
-  let sumTorqueSq = 0;
+  let sumVelSqDt = 0;
+  let sumTorqueSqDt = 0;
+  let sumTotalDt = 0;
   let peakVel = 0;
   let peakTorque = 0;
   let peakPower = 0;
+  let integratedPosMm = 0;
 
   for (let i = 0; i < rawPoints.length; i++) {
     const cur = rawPoints[i];
     const prev = rawPoints[Math.max(0, i - 1)];
     const next = rawPoints[Math.min(rawPoints.length - 1, i + 1)];
-    const dt = Math.max(next.t - prev.t, 1e-4);
+    const dtSpan = Math.max(next.t - prev.t, 1e-4);
+    const dtStep = i > 0 ? Math.max(cur.t - prev.t, 0) : 0;
 
     let velocityRpm = 0;
     if (cur.vel !== undefined) {
       velocityRpm = cur.vel;
-    } else if (cur.pos !== undefined) {
-      // Differentiate position: v = ds/dt [mm/s] -> convert to motor RPM
-      const vMmS = (next.pos! - prev.pos!) / dt;
-      velocityRpm = (vMmS * 60 * fallbackGearRatio) / Math.max(fallbackFeedConstant, 1);
+    } else if (cur.pos !== undefined && next.pos !== undefined && prev.pos !== undefined) {
+      const vMmS = (next.pos - prev.pos) / dtSpan;
+      velocityRpm = (vMmS * 60 * safeRatio) / safeFeed;
     }
 
-    // Acceleration: a = domega / dt
-    const prevVel = prev.vel !== undefined ? prev.vel : (cur.pos !== undefined ? ((cur.pos - prev.pos!) / Math.max(cur.t - prev.t, 1e-4)) * 60 / fallbackFeedConstant : 0);
-    const nextVel = next.vel !== undefined ? next.vel : (cur.pos !== undefined ? ((next.pos! - cur.pos) / Math.max(next.t - cur.t, 1e-4)) * 60 / fallbackFeedConstant : 0);
-    const accelRpmS = (nextVel - prevVel) / dt;
+    // Acceleration via central difference on velocity (including safeRatio)
+    const prevVel = prev.vel !== undefined
+      ? prev.vel
+      : (cur.pos !== undefined && prev.pos !== undefined
+        ? (((cur.pos - prev.pos) / Math.max(cur.t - prev.t, 1e-4)) * 60 * safeRatio) / safeFeed
+        : velocityRpm);
+    const nextVel = next.vel !== undefined
+      ? next.vel
+      : (next.pos !== undefined && cur.pos !== undefined
+        ? (((next.pos - cur.pos) / Math.max(next.t - cur.t, 1e-4)) * 60 * safeRatio) / safeFeed
+        : velocityRpm);
+    const velDt = (cur.vel !== undefined && next.vel !== undefined && prev.vel !== undefined)
+      ? dtSpan
+      : Math.max(0.5 * dtSpan, 1e-4);
+    const accelRpmS = rawPoints.length > 1 ? (nextVel - prevVel) / velDt : 0;
     const accelRadS2 = accelRpmS * (2 * Math.PI / 60);
 
     let torqueNm = cur.torque !== undefined ? cur.torque : 0;
     if (cur.torque === undefined) {
-      // Estimate torque from acceleration and typical inertia (e.g. 5 kg·cm²)
       const estimatedJ = 5e-4; // kg·m²
-      torqueNm = estimatedJ * accelRadS2 + 1.0; // add baseline friction
+      torqueNm = estimatedJ * accelRadS2;
+    }
+
+    if (cur.pos === undefined && i > 0) {
+      const avgVelRpm = 0.5 * (prevVel + velocityRpm);
+      const vLinearMmS = (avgVelRpm / safeRatio / 60) * safeFeed;
+      integratedPosMm += vLinearMmS * dtStep;
     }
 
     const omegaRadS = velocityRpm * (2 * Math.PI / 60);
-    const powerW = Math.abs(torqueNm * omegaRadS);
+    const powerW = torqueNm * omegaRadS; // signed 4-quadrant mechanical power
 
     points.push({
       timeSec: parseFloat(cur.t.toFixed(4)),
-      positionMm: cur.pos !== undefined ? parseFloat(cur.pos.toFixed(2)) : parseFloat((velocityRpm * cur.t * 0.1).toFixed(2)),
+      positionMm: cur.pos !== undefined ? parseFloat(cur.pos.toFixed(2)) : parseFloat(integratedPosMm.toFixed(2)),
       velocityRpm: parseFloat(velocityRpm.toFixed(1)),
       accelerationRadS2: parseFloat(accelRadS2.toFixed(1)),
       torqueNm: parseFloat(torqueNm.toFixed(2)),
       powerWatts: parseFloat(powerW.toFixed(1))
     });
 
-    sumVelSq += velocityRpm * velocityRpm;
-    sumTorqueSq += torqueNm * torqueNm;
+    const wDt = i < rawPoints.length - 1 ? Math.max(next.t - cur.t, 1e-4) : Math.max(dtAvg, 1e-4);
+    sumVelSqDt += velocityRpm * velocityRpm * wDt;
+    sumTorqueSqDt += torqueNm * torqueNm * wDt;
+    sumTotalDt += wDt;
     peakVel = Math.max(peakVel, Math.abs(velocityRpm));
     peakTorque = Math.max(peakTorque, Math.abs(torqueNm));
-    peakPower = Math.max(peakPower, powerW);
+    peakPower = Math.max(peakPower, Math.abs(powerW));
   }
 
   const n = points.length;
-  const rmsVel = Math.sqrt(sumVelSq / n);
-  const rmsTorque = Math.sqrt(sumTorqueSq / n);
+  const rmsVel = Math.sqrt(sumVelSqDt / Math.max(sumTotalDt, 1e-4));
+  const rmsTorque = Math.sqrt(sumTorqueSqDt / Math.max(sumTotalDt, 1e-4));
 
   return {
     fileName,

@@ -27,7 +27,7 @@ export const UNIT_DEFINITIONS: Record<UnitType, Record<string, UnitDef>> = {
     'ft': { label: 'ft', factor: 0.00328084, precision: 4 },
   },
   mass: {
-    'kg': { label: 'kg', factor: 1, precision: 1 },
+    'kg': { label: 'kg', factor: 1, precision: 2 },
     'g': { label: 'g', factor: 1000, precision: 0 },
     'lb': { label: 'lb', factor: 2.20462, precision: 2 },
     'oz': { label: 'oz', factor: 35.274, precision: 1 },
@@ -80,6 +80,7 @@ export const UNIT_DEFINITIONS: Record<UnitType, Record<string, UnitDef>> = {
   linearJerk: {
     'mm/s³': { label: 'mm/s³', factor: 1, precision: 0 },
     'm/s³': { label: 'm/s³', factor: 0.001, precision: 3 },
+    'in/s³': { label: 'in/s³', factor: 0.0393701, precision: 1 },
   },
   density: {
     'kg/m³': { label: 'kg/m³', factor: 1, precision: 0 }, 
@@ -108,10 +109,10 @@ export const UNIT_DEFINITIONS: Record<UnitType, Record<string, UnitDef>> = {
   },
   current: { 'Arms': { label: 'Arms', factor: 1, precision: 2 } },
   voltage: { 'V': { label: 'V', factor: 1, precision: 0 }, 'kV': { label: 'kV', factor: 0.001, precision: 2 } },
-  frequency: { 'Hz': { label: 'Hz', factor: 1000, precision: 0 }, 'kHz': { label: 'kHz', factor: 1, precision: 1 } },
+  frequency: { 'kHz': { label: 'kHz', factor: 1, precision: 1 }, 'Hz': { label: 'Hz', factor: 1000, precision: 0 } },
   ratio: { ':1': { label: ':1', factor: 1, precision: 2 } },
   efficiency: { '%': { label: '%', factor: 1, precision: 1 } },
-  factor: { 'µ': { label: '', factor: 1, precision: 2 } },
+  factor: { 'µ': { label: 'µ', factor: 1, precision: 3 } },
 };
 
 export const toDisplay = (baseValue: string | number | undefined, type: UnitType, unitKey: string): string => {
@@ -134,10 +135,36 @@ export const toBase = (displayValue: string | number, type: UnitType, unitKey: s
   return parseFloat(result.toPrecision(10)).toString(); 
 };
 
+export type UnitSystem = 'metric' | 'imperial';
+
+const IMPERIAL_DEFAULTS: Partial<Record<UnitType, string>> = {
+  length: 'in',
+  mass: 'lb',
+  force: 'lbf',
+  torque: 'lb-in',
+  inertia: 'lb·in²',
+  power: 'HP',
+  linearSpeed: 'in/s',
+  linearAcceleration: 'G',
+  linearJerk: 'in/s³',
+  density: 'lb/in³',
+  temperature: 'F',
+};
+
 export const getDefaultUnit = (type: UnitType): string => {
   const defs = UNIT_DEFINITIONS[type];
   if (!defs) return '';
   return Object.keys(defs)[0];
+};
+
+export const getDefaultUnitForSystem = (type: UnitType, system: UnitSystem): string => {
+  if (system === 'imperial') {
+    const imp = IMPERIAL_DEFAULTS[type];
+    if (imp && UNIT_DEFINITIONS[type]?.[imp]) {
+      return imp;
+    }
+  }
+  return getDefaultUnit(type);
 };
 
 export const getUnitsForType = (type: UnitType): string[] => {
