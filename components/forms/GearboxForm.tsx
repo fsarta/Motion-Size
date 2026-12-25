@@ -2,13 +2,31 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { UnitInput, InputGroup, Select, SectionHeader } from '../Common';
 import { useCatalogs } from '../../utils/catalogLoader';
 import { useI18n } from '../../i18n/I18nContext';
+import { useUnitSystem } from '../../utils/unitSystem';
+import { getDefaultUnitForSystem, toDisplay } from '../../utils/unitConversion';
 import { GearboxSpec, NodeParameters } from '../../types';
 import { Sparkles, Edit3, FileText, SlidersHorizontal, CheckCircle2, AlertTriangle, Cog, ShieldCheck, Activity, Check, X } from 'lucide-react';
 import { ComponentDatasheetModal, CatalogExplorerModal } from '../../lazyModals';
 import { calculateEquivalentBearingLife, calculateAxisDynamics, calculateOptimalGearboxRatio, calculateTwoMassResonance } from '../../utils/physics';
+import type { AxisSimulationEvaluation } from '../../utils/motionSimulation';
 
-export const GearboxForm = ({ params, onUpdate }: { params: NodeParameters, onUpdate: (p: Record<string, unknown>) => void }) => {
+export const GearboxForm = ({
+  params,
+  onUpdate,
+  axisEvaluation
+}: {
+  params: NodeParameters;
+  onUpdate: (p: Record<string, unknown>) => void;
+  axisEvaluation?: AxisSimulationEvaluation | null;
+}) => {
   const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
+  const torqueUnit = getDefaultUnitForSystem('torque', unitSystem);
+  const forceUnit = getDefaultUnitForSystem('force', unitSystem);
+  const massUnit = getDefaultUnitForSystem('mass', unitSystem);
+  const fmtT = (nm: number, d = 1) => `${Number(toDisplay(nm, 'torque', torqueUnit)).toFixed(d)} ${torqueUnit}`;
+  const fmtF = (n: number) => `${Number(toDisplay(n, 'force', forceUnit)).toFixed(0)} ${forceUnit}`;
+  const fmtM = (kg: number) => `${Number(toDisplay(kg, 'mass', massUnit)).toFixed(1)} ${massUnit}`;
   const [isCustomMode, setIsCustomMode] = useState<boolean>(params.gearboxVendor === 'Custom');
   const [datasheetOpen, setDatasheetOpen] = useState(false);
   const [explorerOpen, setIsExplorerOpen] = useState(false);
@@ -111,16 +129,21 @@ export const GearboxForm = ({ params, onUpdate }: { params: NodeParameters, onUp
   const ratioVal = parseFloat(String(params.gearboxRatio || 1));
   const inertiaDivisor = (ratioVal * ratioVal).toFixed(1);
 
-  // Output Shaft Radial Force Estimation (from driver pulley or pinion)
-  const driverDiaM = (parseFloat(String(params.driverDiameter || params.pinionDiameter || 50))) / 1000;
-  const loadTorqueNm = parseFloat(String(params.peakTorque || 10)) * ratioVal;
+  // Output Shaft Radial Force Estimation (from real simulated peak torque & pulley/pinion diameter)
+  const driverDiaM = (parseFloat(String(params.driverDiameter || params.pinionPCD || params.pinionDiameter || 50))) / 1000;
+  const effPeakMotorTorque = axisEvaluation
+    ? axisEvaluation.metrics.peakTorque
+    : parseFloat(String(params.peakTorque || 10));
+  const loadTorqueNm = effPeakMotorTorque * ratioVal;
   const estimatedRadialForceN = driverDiaM > 0 ? (2 * loadTorqueNm) / driverDiaM : 0;
   const permissibleRadialForceN = selectedGearbox?.maxRadialForce || params.gearboxMaxRadialForce || 1650;
   const isRadialSafe = estimatedRadialForceN <= permissibleRadialForceN;
 
   // Dynamic Gearbox Output Bearing Service Life (ISO 281 L10h)
   const actualGearboxRadialForceN = estimatedRadialForceN > 0 ? estimatedRadialForceN : permissibleRadialForceN * 0.45;
-  const avgOutputSpeedRpm = Math.max(1, (parseFloat(String(params.ratedSpeed || 3000))) / ratioVal);
+  const avgOutputSpeedRpm = axisEvaluation && axisEvaluation.avgOutputSpeedRpm > 0
+    ? axisEvaluation.avgOutputSpeedRpm
+    : Math.max(1, (parseFloat(String(params.ratedSpeed || 3000))) / ratioVal);
   const gearboxBearingLife = useMemo(() => {
     return calculateEquivalentBearingLife(
       selectedGearbox?.serviceLife || 20000,
@@ -369,8 +392,8 @@ export const GearboxForm = ({ params, onUpdate }: { params: NodeParameters, onUp
           <div className="p-3 bg-white dark:bg-slate-900 grid grid-cols-4 gap-4 text-xs">
             <div>
               <span className="text-slate-500 dark:text-slate-400 text-[10px] font-bold block">Nominal Torque (T2N)</span>
-              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">{selectedGearbox.nominalTorque || 45} Nm</span>
-              <span className="text-[9px] text-slate-400 block">Accel T2B: {selectedGearbox.maxAccelerationTorque || 72} Nm</span>
+              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">{fmtT(selectedGearbox.nominalTorque || 45)}</span>
+              <span className="text-[9px] text-slate-400 block">Accel T2B: {fmtT(selectedGearbox.maxAccelerationTorque || 72)}</span>
             </div>
 
             <div>
@@ -384,13 +407,13 @@ export const GearboxForm = ({ params, onUpdate }: { params: NodeParameters, onUp
             <div>
               <span className="text-slate-500 dark:text-slate-400 text-[10px] font-bold block">Torsional Rigidity (Ct)</span>
               <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{selectedGearbox.torsionalRigidity || 6.5} Nm / arcmin</span>
-              <span className="text-[9px] text-slate-400 block">Weight: {selectedGearbox.mass || 1.8} kg</span>
+              <span className="text-[9px] text-slate-400 block">Weight: {fmtM(selectedGearbox.mass || 1.8)}</span>
             </div>
 
             <div>
               <span className="text-slate-500 dark:text-slate-400 text-[10px] font-bold block">Permissible Output Radial Force</span>
-              <span className="font-mono font-bold text-sky-900 dark:text-sky-300">{selectedGearbox.maxRadialForce || 1650} N</span>
-              <span className="text-[9px] text-slate-400 block">Axial Fa2: {selectedGearbox.maxAxialForce || 2100} N</span>
+              <span className="font-mono font-bold text-sky-900 dark:text-sky-300">{fmtF(selectedGearbox.maxRadialForce || 1650)}</span>
+              <span className="text-[9px] text-slate-400 block">Axial Fa2: {fmtF(selectedGearbox.maxAxialForce || 2100)}</span>
             </div>
           </div>
 
@@ -400,7 +423,7 @@ export const GearboxForm = ({ params, onUpdate }: { params: NodeParameters, onUp
               <div className="flex items-center space-x-2">
                 {isRadialSafe ? <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400"/> : <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400"/>}
                 <span className="text-slate-700 dark:text-slate-200">
-                  Estimated Radial Force: <strong>{estimatedRadialForceN > 0 ? estimatedRadialForceN.toFixed(0) : '-'} N</strong> (Permissible Limit: {permissibleRadialForceN} N)
+                  Estimated Radial Force: <strong>{estimatedRadialForceN > 0 ? fmtF(estimatedRadialForceN) : '-'}</strong> (Permissible Limit: {fmtF(permissibleRadialForceN)})
                 </span>
               </div>
               {estimatedRadialForceN > 0 && (

@@ -41,10 +41,18 @@ export const PathPlannerForm = ({ params, onUpdate, groupNode }: { params: NodeP
     ? (params.pathPlannerData as unknown as PathWaypoint[])
     : defaultPath;
 
-  const [speedOverride, setSpeedOverride] = useState(100);
-  const [tcpOffset, setTcpOffset] = useState({ x: 0, y: 0, z: 0 });
-  const [payload, setPayload] = useState(0);
-  const [envelope, setEnvelope] = useState({ x: 500, y: 500, z: 500 });
+  const speedOverride = typeof params.speedOverride === 'number' ? params.speedOverride : 100;
+  const tcpOffset = (params.tcpOffset && typeof params.tcpOffset === 'object')
+    ? (params.tcpOffset as { x: number; y: number; z: number })
+    : { x: 0, y: 0, z: 0 };
+  const payload = typeof params.robotPayloadKg === 'number' ? params.robotPayloadKg : 0;
+  const envelope = (params.workEnvelope && typeof params.workEnvelope === 'object')
+    ? (params.workEnvelope as { x: number; y: number; z: number })
+    : { x: 500, y: 500, z: 500 };
+  const setSpeedOverride = (v: number) => onUpdate({ speedOverride: v });
+  const setTcpOffset = (v: { x: number; y: number; z: number }) => onUpdate({ tcpOffset: v });
+  const setPayload = (v: number) => onUpdate({ robotPayloadKg: v });
+  const setEnvelope = (v: { x: number; y: number; z: number }) => onUpdate({ workEnvelope: v });
   const [scrubTime, setScrubTime] = useState(0);
 
   const updatePath = (newData: PathWaypoint[]) => {
@@ -170,6 +178,7 @@ export const PathPlannerForm = ({ params, onUpdate, groupNode }: { params: NodeP
 
     const targetJoints = Array.from(new Set(Object.values(jointMapping))) as string[];
 
+    let unreachableCount = 0;
     targetJoints.forEach((axisId, idx) => {
       jointPoints[axisId] = [];
       
@@ -177,6 +186,7 @@ export const PathPlannerForm = ({ params, onUpdate, groupNode }: { params: NodeP
         const p = pathData[i];
         if (isScara) {
           const ik = solveScaraIK(p.x || 0, p.y || 0, p.z || 0, p.rz || 0, l1, l2);
+          if (idx === 0 && !ik.reachable) unreachableCount++;
           if (idx === 0) jointPoints[axisId].push(ik.theta1Deg);
           else if (idx === 1) jointPoints[axisId].push(ik.theta2Deg);
           else if (idx === 2) jointPoints[axisId].push(ik.zMm);
@@ -189,6 +199,10 @@ export const PathPlannerForm = ({ params, onUpdate, groupNode }: { params: NodeP
         }
       }
     });
+
+    if (unreachableCount > 0) {
+      toast.warning(`${unreachableCount} waypoint(s) exceed SCARA arm reach (${l1 + l2} mm). Clamped to workspace boundary.`);
+    }
 
     targetJoints.forEach((axisId) => {
       const positions = jointPoints[axisId] || [];
@@ -206,8 +220,8 @@ export const PathPlannerForm = ({ params, onUpdate, groupNode }: { params: NodeP
             type: "S-Curve",
             duration: Number(seg.moveTime.toFixed(3)),
             distance: Number(delta.toFixed(3)),
-            velocity: Number(((delta / seg.moveTime) * 2).toFixed(3)),
-            accel: 0, decel: 0, jerk: 0, payload: payload,
+            velocity: 0,
+            accel: 0, decel: 0, jerk: 0, payload: 0,
             calcTarget: "velocity"
           });
         }
@@ -219,13 +233,13 @@ export const PathPlannerForm = ({ params, onUpdate, groupNode }: { params: NodeP
             duration: Number((seg.dwell / 1000).toFixed(3)),
             distance: 0,
             velocity: 0,
-            accel: 0, decel: 0, jerk: 0, payload: payload,
+            accel: 0, decel: 0, jerk: 0, payload: 0,
             calcTarget: "velocity"
           });
         }
       }
 
-      updateNode(axisId, { motionProfileData: JSON.stringify(motionProfile), profileType: 'Time Based' });
+      updateNode(axisId, { motionProfileData: JSON.stringify(motionProfile), profileType: 'Time Based', massLoad: payload });
     });
 
     toast.success("Motion profiles generated for all mapped axes! Check each axis's 'Motion Profile' tab.");

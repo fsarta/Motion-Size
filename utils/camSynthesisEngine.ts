@@ -45,6 +45,7 @@ export interface CamProfilePoint {
   // Real cam physical profile surface (Cartesian with roller offset)
   profileSurfaceX: number;
   profileSurfaceY: number;
+  profileSurfaceZ?: number;
 
   // Conjugate track / flank clearance profile
   conjugateSurfaceX?: number;
@@ -307,18 +308,24 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
     // Geometric Kinematics: Pressure angle alpha & Radius of curvature rho
     let pressureAngleRad: number;
     let rhoCenterMm: number; // Signed curvature radius (+ convex, - concave)
-    const rPitchCenter = baseRadiusMm + s;
+    const isFlatFaced = camType === 'planar_flat_faced';
+    const isPositiveDrive = camType === 'conjugate_double_track' || camType === 'cylindrical_barrel';
+    // Prime circle radius for roller followers: R_prime = R_b + R_r
+    const rPrime = isFlatFaced ? baseRadiusMm : (baseRadiusMm + rollerRadiusMm);
+    const rPitchCenter = rPrime + s;
 
     let rollerCenterX: number;
     let rollerCenterY: number;
     let profileSurfaceX: number;
     let profileSurfaceY: number;
+    let profileSurfaceZ: number | undefined;
     let conjugateSurfaceX: number | undefined;
     let conjugateSurfaceY: number | undefined;
+    let normAng = thetaRad;
 
     if (camType === 'planar_offset') {
       const e = offsetMm;
-      const s0 = Math.sqrt(Math.max(1, baseRadiusMm * baseRadiusMm - e * e));
+      const s0 = Math.sqrt(Math.max(1, rPrime * rPrime - e * e));
       const y = s0 + s;
       const signedAlpha = Math.atan((sPrime - e) / Math.max(1, y));
       pressureAngleRad = Math.abs(signedAlpha);
@@ -332,7 +339,7 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
       const denRho = y * y + (sPrime - e) * (2 * sPrime - e) - y * sDoublePrime;
       rhoCenterMm = Math.abs(denRho) > 1e-4 ? numRho / denRho : (denRho >= 0 ? 1e6 : -1e6);
 
-      const normAng = thetaRad - signedAlpha;
+      normAng = thetaRad - signedAlpha;
       profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
       profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
     } else if (camType === 'planar_flat_faced') {
@@ -347,39 +354,57 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
     } else if (camType === 'planar_oscillating') {
       const L = Math.max(20, armLengthMm);
       const A = Math.max(L + 10, centerDistanceMm);
-      const psi0Rad = (initialAngleDeg * Math.PI) / 180;
+      // Exact initial arm angle from law of cosines using Prime Circle radius R_b + R_r
+      const cosPsi0 = Math.min(1, Math.max(-1, (A * A + L * L - rPrime * rPrime) / (2 * A * L)));
+      const psi0Rad = params.initialAngleDeg !== undefined && Math.abs(cosPsi0) <= 1
+        ? (params.initialAngleDeg === 45 ? Math.acos(cosPsi0) : (initialAngleDeg * Math.PI) / 180)
+        : Math.acos(cosPsi0);
       const psiRad = psi0Rad + (s / L);
       const psiPrime = sPrime / L;
       const psiDoublePrime = sDoublePrime / L;
+      const totalAng = thetaRad + psiRad;
 
-      rollerCenterX = A * Math.cos(thetaRad) - L * Math.cos(thetaRad + psiRad);
-      rollerCenterY = A * Math.sin(thetaRad) - L * Math.sin(thetaRad + psiRad);
+      rollerCenterX = A * Math.cos(thetaRad) - L * Math.cos(totalAng);
+      rollerCenterY = A * Math.sin(thetaRad) - L * Math.sin(totalAng);
 
-      const denomOsc = Math.max(1e-3, A * Math.sin(psiRad));
-      pressureAngleRad = Math.min(Math.PI * 0.45, Math.abs(Math.atan((L * (1 + psiPrime) - A * Math.cos(psiRad)) / denomOsc)));
+      // Exact analytical derivatives Px', Py', Px'', Py''
+      const dPx = -A * Math.sin(thetaRad) + L * (1 + psiPrime) * Math.sin(totalAng);
+      const dPy = A * Math.cos(thetaRad) - L * (1 + psiPrime) * Math.cos(totalAng);
+      const d2Px = -A * Math.cos(thetaRad) + L * psiDoublePrime * Math.sin(totalAng) + L * Math.pow(1 + psiPrime, 2) * Math.cos(totalAng);
+      const d2Py = -A * Math.sin(thetaRad) - L * psiDoublePrime * Math.cos(totalAng) + L * Math.pow(1 + psiPrime, 2) * Math.sin(totalAng);
 
-      const rOsc = Math.sqrt(A * A + L * L - 2 * A * L * Math.cos(psiRad));
-      const dAngle = thetaRad + Math.atan2(-L * Math.sin(psiRad), A - L * Math.cos(psiRad));
-      const numRho = Math.pow(rOsc * rOsc + sPrime * sPrime, 1.5);
-      const denRho = rOsc * rOsc + 2 * sPrime * sPrime - rOsc * L * psiDoublePrime;
-      rhoCenterMm = Math.abs(denRho) > 1e-4 ? numRho / denRho : (denRho >= 0 ? 1e6 : -1e6);
+      const magV = Math.hypot(dPx, dPy);
+      // Outward unit normal n = (dPy, -dPx) / |P'|
+      const nx = magV > 1e-6 ? dPy / magV : Math.cos(thetaRad);
+      const ny = magV > 1e-6 ? -dPx / magV : Math.sin(thetaRad);
+      normAng = Math.atan2(ny, nx);
 
-      const normAng = dAngle - Math.sign(sPrime || 1) * pressureAngleRad * 0.5;
-      profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
-      profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
+      // Pressure angle between normal and follower arm perpendicular vector
+      const armPerpX = Math.sin(totalAng);
+      const armPerpY = -Math.cos(totalAng);
+      const cosAlpha = Math.min(1, Math.max(0.01, Math.abs(nx * armPerpX + ny * armPerpY)));
+      pressureAngleRad = Math.acos(cosAlpha);
+
+      const denomCurv = dPx * d2Py - dPy * d2Px;
+      const numCurv = Math.pow(magV * magV, 1.5);
+      rhoCenterMm = Math.abs(denomCurv) > 1e-4 ? numCurv / denomCurv : (denomCurv >= 0 ? 1e6 : -1e6);
+
+      profileSurfaceX = rollerCenterX - rollerRadiusMm * nx;
+      profileSurfaceY = rollerCenterY - rollerRadiusMm * ny;
     } else if (camType === 'cylindrical_barrel') {
       const rDrum = Math.max(15, drumRadiusMm);
       pressureAngleRad = Math.atan(Math.abs(sPrime) / rDrum);
-      const rEquiv = rDrum + s * 0.6;
-      rollerCenterX = rEquiv * Math.cos(thetaRad);
-      rollerCenterY = rEquiv * Math.sin(thetaRad);
+      rollerCenterX = rDrum * Math.cos(thetaRad);
+      rollerCenterY = rDrum * Math.sin(thetaRad);
+      profileSurfaceZ = s;
+
       const dsDtheta = sPrime / rDrum;
       const d2sDtheta2 = sDoublePrime / rDrum;
       const numRho = Math.pow(1 + dsDtheta * dsDtheta, 1.5) * rDrum;
-      const denRho = Math.max(1e-4, Math.abs(d2sDtheta2));
-      rhoCenterMm = d2sDtheta2 === 0 ? 1e6 : numRho / denRho;
+      const denRho = d2sDtheta2;
+      rhoCenterMm = Math.abs(denRho) > 1e-4 ? numRho / denRho : (denRho >= 0 ? 1e6 : -1e6);
 
-      const normAng = thetaRad - Math.sign(sPrime) * pressureAngleRad;
+      normAng = thetaRad - Math.sign(sPrime) * pressureAngleRad;
       profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
       profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
     } else {
@@ -392,7 +417,7 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
       const den = rPitchCenter * rPitchCenter + 2 * sPrime * sPrime - rPitchCenter * sDoublePrime;
       rhoCenterMm = Math.abs(den) > 1e-4 ? num / den : (den >= 0 ? 1e6 : -1e6);
 
-      const normAng = thetaRad - Math.sign(sPrime) * pressureAngleRad;
+      normAng = thetaRad - Math.sign(sPrime) * pressureAngleRad;
       profileSurfaceX = rollerCenterX - rollerRadiusMm * Math.cos(normAng);
       profileSurfaceY = rollerCenterY - rollerRadiusMm * Math.sin(normAng);
 
@@ -407,18 +432,19 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
       maxPressureAngleDeg = pressureAngleDeg;
     }
 
-    const isFlatFaced = camType === 'planar_flat_faced';
-    const profileCurvatureMm = isFlatFaced
-      ? rhoCenterMm
-      : (rhoCenterMm >= 0 ? rhoCenterMm - rollerRadiusMm : rhoCenterMm + rollerRadiusMm);
+    // Signed physical cam surface curvature: subtract R_r for BOTH convex (+) and concave (-)
+    const profileCurvatureMm = isFlatFaced ? rhoCenterMm : (rhoCenterMm - rollerRadiusMm);
     const absCurvature = Math.abs(profileCurvatureMm);
     if (absCurvature < minRadiusOfCurvatureMm) {
       minRadiusOfCurvatureMm = absCurvature;
     }
 
+    // Check convex undercutting and (for positive-drive cams) outer-flank concave undercutting
     const isUndercut = isFlatFaced
       ? rhoCenterMm <= 0.1
-      : (rhoCenterMm > 0 && rhoCenterMm <= rollerRadiusMm) || (rhoCenterMm > 0 && profileCurvatureMm <= 0.1);
+      : isPositiveDrive
+        ? Math.abs(rhoCenterMm) <= rollerRadiusMm || (rhoCenterMm > 0 && profileCurvatureMm <= 0.1)
+        : (rhoCenterMm > 0 && rhoCenterMm <= rollerRadiusMm) || (rhoCenterMm > 0 && profileCurvatureMm <= 0.1);
     if (isUndercut && !hasUndercutting) {
       hasUndercutting = true;
       undercuttingAngleDeg = Math.round(thetaDeg);
@@ -426,30 +452,35 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
 
     // Kinetostatics & Hertzian Contact Pressure
     const inertialForceN = movingMassKg * accelMPerS2;
-    const springForceN = springPreloadN + springStiffnessNPerMm * s;
+    const springForceN = isPositiveDrive ? 0 : (springPreloadN + springStiffnessNPerMm * s);
     const netContactDirectionForce = springForceN + inertialForceN;
-    const normalContactForceN = Math.max(0, netContactDirectionForce / Math.max(0.1, Math.cos(pressureAngleRad)));
-    const isContactLost = netContactDirectionForce <= 5.0;
+    const normalContactForceN = isPositiveDrive
+      ? Math.abs(inertialForceN) / Math.max(0.1, Math.cos(pressureAngleRad))
+      : Math.max(0, netContactDirectionForce / Math.max(0.1, Math.cos(pressureAngleRad)));
+    const isContactLost = isPositiveDrive ? false : netContactDirectionForce <= 5.0;
     if (isContactLost) isFollowerContactSafe = false;
 
+    const safeFaceWidth = Math.max(0.5, faceWidthMm);
     let invRe: number;
     if (isFlatFaced) {
       invRe = 1 / Math.max(2, Math.abs(rhoCenterMm));
-    } else if (profileCurvatureMm < 0) {
+    } else if (rhoCenterMm < 0) {
+      // Concave track (internal contact): 1/R_r - 1/|profileCurvatureMm|
       invRe = Math.max(0.005, (1 / Math.max(1, rollerRadiusMm)) - (1 / Math.max(rollerRadiusMm + 1, Math.abs(profileCurvatureMm))));
     } else {
-      invRe = (1 / Math.max(1, rollerRadiusMm)) + (1 / Math.max(2, profileCurvatureMm));
+      // Convex track (external contact)
+      invRe = (1 / Math.max(1, rollerRadiusMm)) + (1 / Math.max(2, Math.abs(profileCurvatureMm)));
     }
     const hertzianStressMpa = Math.round(
-      Math.sqrt(Math.max(0, (normalContactForceN / (Math.PI * faceWidthMm)) * invRe * E_star))
+      Math.sqrt(Math.max(0, (normalContactForceN / (Math.PI * safeFaceWidth)) * invRe * E_star))
     );
     if (hertzianStressMpa > maxHertzianStressMpa) {
       maxHertzianStressMpa = hertzianStressMpa;
     }
 
     if (conjugateSurfaceX === undefined || conjugateSurfaceY === undefined) {
-      conjugateSurfaceX = rollerCenterX + (rollerRadiusMm + 0.05) * Math.cos(thetaRad);
-      conjugateSurfaceY = rollerCenterY + (rollerRadiusMm + 0.05) * Math.sin(thetaRad);
+      conjugateSurfaceX = rollerCenterX + (rollerRadiusMm + 0.05) * Math.cos(normAng);
+      conjugateSurfaceY = rollerCenterY + (rollerRadiusMm + 0.05) * Math.sin(normAng);
     }
 
     points.push({
@@ -466,6 +497,7 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
       rollerCenterY: parseFloat(rollerCenterY.toFixed(3)),
       profileSurfaceX: parseFloat(profileSurfaceX.toFixed(3)),
       profileSurfaceY: parseFloat(profileSurfaceY.toFixed(3)),
+      ...(profileSurfaceZ !== undefined ? { profileSurfaceZ: parseFloat(profileSurfaceZ.toFixed(3)) } : {}),
       conjugateSurfaceX: parseFloat(conjugateSurfaceX.toFixed(3)),
       conjugateSurfaceY: parseFloat(conjugateSurfaceY.toFixed(3)),
       pressureAngleDeg: parseFloat(pressureAngleDeg.toFixed(2)),
@@ -485,19 +517,26 @@ export function synthesizeCamProfile(params: CamSynthesisParameters): CamSynthes
   const isPressureAngleSafe = maxPressureAngleDeg <= maxAllowedAlpha;
   const pittingSafetyFactor = parseFloat((permissibleStressMpa / Math.max(1, maxHertzianStressMpa)).toFixed(2));
 
-  // Roller bearing fatigue life ISO 281 using cubic-power equivalent load (p = 10/3 for needle/roller followers)
+  // Roller bearing fatigue life ISO 281 using 10/3-power equivalent load (scaled by roller size)
   const meanPow = points.reduce((acc, p) => acc + Math.pow(p.normalContactForceN, 10 / 3), 0) / points.length;
   const eqNormalForceN = Math.pow(meanPow, 3 / 10);
-  const bearingRatingC = 14500; // typical dynamic capacity N for 30mm cam follower
-  const rollerRpm = camRpm * (baseRadiusMm / Math.max(5, rollerRadiusMm));
+  const bearingRatingC = 14500 * (Math.max(1, rollerRadiusMm) / 15);
+  const rollerRpm = camRpm * ((baseRadiusMm + rollerRadiusMm) / Math.max(5, rollerRadiusMm));
   const rollerBearingL10h = Math.round(
     (1e6 / (60 * Math.max(10, rollerRpm))) * Math.pow(bearingRatingC / Math.max(100, eqNormalForceN), 10 / 3)
   );
 
-  // Recommended base radius to keep alpha <= 30 deg:
-  // R_b,min >= (s'_max / tan(30°))
+  // Recommended base radius honoring maxAllowedAlpha and undercut avoidance
   const maxSPrime = Math.max(...points.map(p => Math.abs(p.sPrimeMmPerRad)));
-  const recommendedBaseRadiusMm = Math.round(maxSPrime / Math.tan((30 * Math.PI) / 180) + 5);
+  const minForAlpha = maxSPrime / Math.tan((maxAllowedAlpha * Math.PI) / 180);
+  const maxDecelS2 = Math.max(0, ...points.map(p => p.sDoublePrimeMmPerRad2));
+  const minForUndercut = camType === 'planar_flat_faced'
+    ? Math.max(0, ...points.map(p => -(p.sMm + p.sDoublePrimeMmPerRad2))) + 5
+    : Math.max(0, maxDecelS2 - rollerRadiusMm);
+  const recommendedBaseRadiusMm = Math.max(
+    10,
+    Math.round(Math.max(minForAlpha - (camType === 'planar_flat_faced' ? 0 : rollerRadiusMm), minForUndercut) + 5)
+  );
 
   let summaryText = 'OPTIMUS-CAM: Profile synthesized with continuous curvature (G2) and valid Hertzian stress.';
   if (hasUndercutting) {

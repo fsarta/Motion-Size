@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { GitBranch, ShieldCheck, AlertCircle, Zap, Cpu, Cog } from 'lucide-react';
 import { TreeNode } from '../../types';
 import { calculateMotorCableSizing } from '../../utils/physics';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 
 interface SingleLineDiagramModalProps {
@@ -15,6 +16,7 @@ export const SingleLineDiagramModal: React.FC<SingleLineDiagramModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
   const p = selectedAxis?.parameters || {};
   const ratedCurrent = parseFloat(String(p.ratedCurrent || 8.5));
   const peakCurrent = parseFloat(String(p.peakCurrent || 22.0));
@@ -51,14 +53,14 @@ export const SingleLineDiagramModal: React.FC<SingleLineDiagramModalProps> = ({
   }, [ratedCurrent, peakCurrent, cableLengthM, supplyVoltage, pwmFreq, ambientTempC, cableType]);
 
   // Next standard IEC breaker curve C/D >= 1.25 * ratedCurrent
-  const standardBreakers = [6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100];
-  const recommendedBreakerA = standardBreakers.find((b) => b >= ratedCurrent * 1.25) ?? 100;
+  const standardBreakers = [6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400];
+  const recommendedBreakerA = standardBreakers.find((b) => b >= ratedCurrent * 1.25) ?? 400;
 
   return (
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Interactive Electrical Single-Line Diagram & Motor Cable Sizing"
+      title={t('singleLine.title')}
       subtitle={`Axis: ${selectedAxis?.label || 'Axis_1'} • IEC 60204-1 / IEC 60364-5-52 Voltage Drop & PWM Shielded Cable`}
       icon={<GitBranch size={18} />}
       iconBgClass="bg-cyan-600 text-white"

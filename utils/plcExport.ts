@@ -1,5 +1,6 @@
 import { MotionSegment, TreeNode } from '../types';
 import { calculateAxisDynamics } from './physics';
+import { evaluateAxisMotionProfile } from './motionSimulation';
 
 export type PlcTargetSystem = 'siemens' | 'beckhoff' | 'rockwell' | 'plcopen';
 
@@ -41,6 +42,15 @@ function parseWaypoints(motionProfileData?: string): Array<{ t: number; pos: num
   }
 }
 
+function sanitizePlcIdent(raw: string): string {
+  const clean = (raw || 'Axis_1').replace(/[^a-zA-Z0-9_]/g, '_') || 'Axis_1';
+  return /^\d/.test(clean) ? `Ax_${clean}` : clean;
+}
+
+function escapeSclString(raw: string): string {
+  return String(raw || '').replace(/\$/g, '$$').replace(/'/g, "$'");
+}
+
 /**
  * Generates ready-to-import industrial PLC code and motion configuration files.
  */
@@ -51,17 +61,26 @@ export function generatePlcMotionCode(
 ): PlcExportResult {
   const p = axisNode.parameters || {};
   const dyn = calculateAxisDynamics(p);
-  const axisName = (axisNode.label || 'Axis_1').replace(/[^a-zA-Z0-9_]/g, '_');
+  const evalRes = evaluateAxisMotionProfile(axisNode);
+  const axisName = sanitizePlcIdent(axisNode.label || 'Axis_1');
 
   const isLinear = p.axisUsage === 'Linear';
   const unit = isLinear ? 'mm' : 'deg';
-  const feedConstant = parseFloat(String(p.feedConstant || (isLinear ? 10 : 360)));
+  const feedConstant = dyn.linearFeedPerRevMm > 0
+    ? dyn.linearFeedPerRevMm
+    : parseFloat(String(p.feedConstant || (isLinear ? 10 : 360)));
   const gearboxRatio = dyn.gearboxRatio;
+  const simMaxVel = evalRes.timeSeries.reduce((m, pt) => Math.max(m, Math.abs(pt.vel)), 0);
+  const simMaxAcc = evalRes.timeSeries.reduce((m, pt) => Math.max(m, Math.abs(pt.acc)), 0);
+  const simMaxJerk = evalRes.timeSeries.reduce((m, pt) => Math.max(m, Math.abs(pt.jerk)), 0);
   const maxVel = parseFloat(
-    String(p.maxVelocity || (p.ratedSpeed ? (p.ratedSpeed / 60) * (feedConstant / gearboxRatio) : 500))
+    String(
+      p.maxVelocity ||
+        (simMaxVel > 0 ? simMaxVel.toFixed(2) : (p.ratedSpeed ? (p.ratedSpeed / 60) * (feedConstant / gearboxRatio) : 500))
+    )
   );
-  const maxAcc = parseFloat(String(p.maxAcceleration || 2500));
-  const maxJerk = parseFloat(String(p.maxJerk || 25000));
+  const maxAcc = parseFloat(String(p.maxAcceleration || (simMaxAcc > 0 ? simMaxAcc.toFixed(1) : 2500)));
+  const maxJerk = parseFloat(String(p.maxJerk || (simMaxJerk > 0 ? simMaxJerk.toFixed(1) : 25000)));
   const ratedTorque = parseFloat(String(p.ratedTorque || 7.5));
   const peakTorque = parseFloat(String(p.peakTorque || 18.0));
   const waypoints = parseWaypoints(p.motionProfileData ? String(p.motionProfileData) : undefined);
@@ -77,7 +96,15 @@ export function generatePlcMotionCode(
             .map((w, idx) => `      // Step ${idx + 1}: t=${w.t}s -> TargetPos=${w.pos} ${unit}, EndVel=${w.vel} ${unit}/s`)
             .join('\n')
         : `      // Default target waypoint`;
-    const firstTargetPos = waypoints[0]?.pos ?? 100.0;
+    const wpInits =
+      waypoints.length > 0
+        ? waypoints
+            .map(
+              (w, idx) =>
+                `   Waypoints[${idx + 1}].Position := ${w.pos.toFixed(3)};\n   Waypoints[${idx + 1}].Velocity := ${(Math.abs(w.vel) > 0 ? Math.abs(w.vel) : maxVel).toFixed(2)};`
+            )
+            .join('\n')
+        : `   Waypoints[1].Position := 100.000;\n   Waypoints[1].Velocity := ${maxVel.toFixed(2)};`;
 
     const code = `// ===========================================================================
 // Siemens TIA Portal S7-1500 / S7-1500T Motion Control
@@ -106,8 +133,8 @@ NON_RETAIN
          RatedTorque : Real := ${ratedTorque.toFixed(2)}; // [Nm]
          PeakTorqueLimit : Real := ${peakTorque.toFixed(2)}; // [Nm]
          InertiaRatio : Real := ${dyn.inertiaRatio.toFixed(2)}; // [J_load / J_motor]
-         MotorModel : String[64] := '${p.motorVendor || 'Siemens'} ${p.motorModel || '1FK2'}';
-         DriveModel : String[64] := '${p.driveVendor || 'Siemens'} ${p.driveModel || 'S210'}';
+         MotorModel : String[64] := '${escapeSclString(`${p.motorVendor || 'Siemens'} ${p.motorModel || '1FK2'}`)}';
+         DriveModel : String[64] := '${escapeSclString(`${p.driveVendor || 'Siemens'} ${p.driveModel || 'S210'}`)}';
       END_STRUCT;
       WaypointCount : Int := ${wpCount};
       Waypoints : Array[1..${wpCount}] of Struct
@@ -117,15 +144,16 @@ NON_RETAIN
 ${wpComments}
    END_VAR
 BEGIN
-   Waypoints[1].Position := ${firstTargetPos.toFixed(3)};
-   Waypoints[1].Velocity := ${maxVel.toFixed(2)};
+${wpInits}
 END_DATA_BLOCK
 
 FUNCTION_BLOCK "FB_DriveControl_${axisName}"
 { S7_Optimized_Access := 'TRUE' }
 VERSION : 0.1
-VAR_INPUT
+VAR_IN_OUT
    AxisRef : TO_PositioningAxis;
+END_VAR
+VAR_INPUT
    Enable : Bool;
    ResetFault : Bool;
    ExecuteMovePos : Bool;
@@ -154,6 +182,13 @@ BEGIN
    );
    #StatusActive := #instMC_Power.Status;
    #StatusError := #instMC_Power.Error OR #instMC_MoveAbsolute.Error;
+   IF #instMC_Power.Error THEN
+      #ErrorCode := #instMC_Power.ErrorId;
+   ELSIF #instMC_MoveAbsolute.Error THEN
+      #ErrorCode := #instMC_MoveAbsolute.ErrorId;
+   ELSE
+      #ErrorCode := 16#0000;
+   END_IF;
 
    // 2. Drive Fault Reset
    #instMC_Reset(
@@ -255,8 +290,7 @@ fbMoveAbs(
     Done => bDone,
     Busy => bBusy,
     Error => bError
-);
-END_PROGRAM]]></ST>
+);]]></ST>
       </Implementation>
     </POU>
   </TcPlcObject>
@@ -284,6 +318,8 @@ END_PROGRAM]]></ST>
   <Controller Use="Context" Name="Motion_Controller">
     <Tags Use="Context">
       <Tag Name="${safeAxis}" TagType="Base" DataType="AXIS_CIP_DRIVE"/>
+      <Tag Name="Cmd_Enable_${safeAxis}" TagType="Base" DataType="BOOL"/>
+      <Tag Name="Cmd_Move_${safeAxis}" TagType="Base" DataType="BOOL"/>
       <Tag Name="MS_${safeAxis}_Power" TagType="Base" DataType="MOTION_INSTRUCTION"/>
       <Tag Name="MS_${safeAxis}_Move" TagType="Base" DataType="MOTION_INSTRUCTION"/>
     </Tags>
@@ -297,15 +333,15 @@ END_PROGRAM]]></ST>
                   <![CDATA[Servo Axis: ${axisName} | Motor: ${p.motorModel || 'Kinetix'} | Gearbox: i=${gearboxRatio}:1]]>
                 </Comment>
                 <Text>
-                  <![CDATA[MSO(${axisName},MS_${axisName}_Power);]]>
+                  <![CDATA[XIC(Cmd_Enable_${axisName})MSO(${axisName},MS_${axisName}_Power);]]>
                 </Text>
               </Rung>
               <Rung Number="1" Type="N">
                 <Comment>
-                  <![CDATA[Position Motion Command (Axis, MotionControl, MoveType=0 Abs, Pos, Speed, Units, Acc, AccUnits, Dec, DecUnits, Profile=1 S-Curve, AccJerk, DecJerk, JerkUnits, Merge, MergeSpeed, LockPos, LockDir, EventDist, EventNum)]]>
+                  <![CDATA[Position Motion Command (Axis, MotionControl, MoveType=0 Abs, Pos, Speed, Units, Acc, AccUnits, Dec, DecUnits, Profile=1 S-Curve, AccJerk, DecJerk, JerkUnits, Merge, MergeSpeed, LockPos, LockDir, EventDist, CalculatedData)]]>
                 </Comment>
                 <Text>
-                  <![CDATA[MAM(${axisName},MS_${axisName}_Move,0,${firstPos},${maxVel.toFixed(1)},0,${maxAcc.toFixed(1)},0,${maxAcc.toFixed(1)},0,1,${maxJerk.toFixed(1)},${maxJerk.toFixed(1)},0,0,0,0,0,0,0);]]>
+                  <![CDATA[XIC(Cmd_Move_${axisName})XIC(${axisName}.ServoActionStatus)MAM(${axisName},MS_${axisName}_Move,0,${firstPos},${maxVel.toFixed(1)},0,${maxAcc.toFixed(1)},0,${maxAcc.toFixed(1)},0,1,${maxJerk.toFixed(1)},${maxJerk.toFixed(1)},0,0,0,0,0,0,0);]]>
                 </Text>
               </Rung>
             </RLLContent>
@@ -368,7 +404,7 @@ END_PROGRAM]]></ST>
         <body>
           <ST>
             <xhtml xmlns="http://www.w3.org/1999/xhtml">// Motion-Size PLCopen Axis Control
-instMC_Power(Axis := AxisRef, Enable := bEnable, Status =&gt; bPowerActive);
+instMC_Power(Axis := AxisRef, Enable := bEnable, Enable_Positive := TRUE, Enable_Negative := TRUE, Status =&gt; bPowerActive);
 
 instMC_MoveAbsolute(
     Axis := AxisRef,

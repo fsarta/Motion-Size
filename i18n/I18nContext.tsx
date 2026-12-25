@@ -13,7 +13,7 @@ interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue>({
   lang: 'en',
   setLang: () => undefined,
-  t: (key) => key,
+  t: (key) => translate('en', key),
   fmt: (value, decimals) => (decimals !== undefined ? value.toFixed(decimals) : String(value))
 });
 

@@ -4,6 +4,9 @@ import { TreeNode } from '../../types';
 import { calculateMaxStop } from '../../utils/physics';
 import { evaluateAxisMotionProfile } from '../../utils/motionSimulation';
 import { useProjectStore } from '../../store/useProjectStore';
+import { useI18n } from '../../i18n/I18nContext';
+import { useUnitSystem } from '../../utils/unitSystem';
+import { getDefaultUnitForSystem, toDisplay } from '../../utils/unitConversion';
 import { ModalShell } from '../ui/ModalShell';
 
 interface MaxStopModalProps {
@@ -13,6 +16,11 @@ interface MaxStopModalProps {
 }
 
 export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, data }) => {
+  const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
+  const torqueUnit = getDefaultUnitForSystem('torque', unitSystem);
+  const lengthUnit = getDefaultUnitForSystem('length', unitSystem);
+  const inertiaUnit = getDefaultUnitForSystem('inertia', unitSystem);
   const { camTables } = useProjectStore();
   const [safetyBufferFactor, setSafetyBufferFactor] = useState(1.2);
 
@@ -41,9 +49,9 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
       const peakTorqueNm = parseFloat(
         String(p.peakTorque || Math.max(10, ev.metrics.peakTorque))
       );
-      const feedConstantMm = parseFloat(
-        String(p.feedConstant || p.screwLead || (isLinear ? 10 : 360))
-      );
+      const feedConstantMm = dyn.linearFeedPerRevMm > 0
+        ? dyn.linearFeedPerRevMm
+        : parseFloat(String(p.feedConstant || p.screwLead || (isLinear ? 10 : 360)));
       const stop = calculateMaxStop(
         dyn.totalInertiaKgM2,
         operatingSpeedRpm,
@@ -51,7 +59,8 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
         dyn.frictionTorqueNm,
         feedConstantMm,
         dyn.gearboxRatio,
-        isLinear
+        isLinear,
+        dyn.gravityTorqueNm
       );
       return { axis, p, isLinear, dyn, operatingSpeedRpm, peakTorqueNm, stop };
     });
@@ -61,8 +70,8 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Max-Stop: Emergency Braking & Stopping Distance Analysis"
-      subtitle="Worst-case Cat. 0 / Cat. 1 arrest distance derived from each axis's peak profile speed"
+      title={t('maxStop.title')}
+      subtitle={t('maxStop.subtitle')}
       icon={<StopCircle size={18} />}
       iconBgClass="bg-rose-600 text-white"
       maxWidthClass="max-w-4xl"
@@ -74,7 +83,7 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
             onClick={onClose}
             className="px-5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded text-xs"
           >
-            Done
+            {t('common.close')}
           </button>
         </div>
       }
@@ -85,7 +94,7 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
           Calculates stopping time and machine travel during an emergency arrest from actual profile operating peak speed using motor braking torque and Coulomb friction.
         </p>
         <div className="flex items-center space-x-2 bg-white dark:bg-slate-800 px-3 py-1.5 border border-slate-300 dark:border-slate-600 rounded shadow-xs">
-          <span className="text-[10px] font-bold text-slate-500 uppercase">Safety Factor:</span>
+          <span className="text-[10px] font-bold text-slate-500 uppercase">{t('maxStop.safetyFactor')}:</span>
           <select
             value={safetyBufferFactor}
             onChange={(e) => setSafetyBufferFactor(Number(e.target.value))}
@@ -103,30 +112,41 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
         <table className="w-full text-left border-collapse text-xs tabular-nums">
           <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold uppercase text-[9px] border-b border-slate-300 dark:border-slate-700">
             <tr>
-              <th className="p-2 border border-slate-200 dark:border-slate-700">Axis</th>
-              <th className="p-2 border border-slate-200 dark:border-slate-700">Type</th>
-              <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">Operating Peak</th>
-              <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">Peak Torque</th>
-              <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">Total J (kg·cm²)</th>
+              <th className="p-2 border border-slate-200 dark:border-slate-700">{t('maxStop.axis')}</th>
+              <th className="p-2 border border-slate-200 dark:border-slate-700">{t('maxStop.type')}</th>
+              <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">{t('maxStop.opPeak')}</th>
+              <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">{t('maxStop.peakTorque')}</th>
+              <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">{t('maxStop.totalJ')} ({inertiaUnit})</th>
               <th className="p-2 border border-slate-200 dark:border-slate-700 text-center bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300">
-                Stop Time
+                {t('maxStop.stopTime')}
               </th>
               <th className="p-2 border border-slate-200 dark:border-slate-700 text-center bg-rose-50 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300">
-                Motor Revs
+                {t('maxStop.motorRevs')}
               </th>
               <th className="p-2 border border-slate-200 dark:border-slate-700 text-center bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-300">
-                Stop Travel
+                {t('maxStop.stopTravel')}
               </th>
               <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">
-                Recommended Buffer
+                {t('maxStop.buffer')}
               </th>
             </tr>
           </thead>
           <tbody>
             {rows.map(({ axis, p, isLinear, dyn, operatingSpeedRpm, peakTorqueNm, stop }) => {
-              const stopTimeWithSafety = (stop.stopTimeSec * safetyBufferFactor).toFixed(3);
-              const stopDistWithSafety = (stop.stopDistanceMm * safetyBufferFactor).toFixed(1);
-              const unit = isLinear ? 'mm' : '°';
+              const isRunaway = !Number.isFinite(stop.stopTimeSec) || !Number.isFinite(stop.stopDistanceMm);
+              const stopTimeWithSafety = isRunaway ? '∞ (RUNAWAY)' : `${(stop.stopTimeSec * safetyBufferFactor).toFixed(3)} s`;
+              const stopRevWithSafety = isRunaway ? '∞' : `${(stop.stopRev * safetyBufferFactor).toFixed(2)} rev`;
+              const linDist = Number(toDisplay(stop.stopDistanceMm * safetyBufferFactor, 'length', lengthUnit));
+              const stopDistWithSafety = isRunaway
+                ? '∞'
+                : isLinear
+                  ? `${linDist.toFixed(1)} ${lengthUnit}`
+                  : `${(stop.stopDistanceMm * safetyBufferFactor).toFixed(1)} °`;
+              const unit = isLinear ? lengthUnit : '°';
+              const bufDist = isLinear
+                ? Number(toDisplay(stop.stopDistanceMm * (safetyBufferFactor + 0.3), 'length', lengthUnit))
+                : stop.stopDistanceMm * (safetyBufferFactor + 0.3);
+              const bufferText = isRunaway ? 'UNSAFE' : `≥ ${bufDist.toFixed(isLinear && unitSystem === 'imperial' ? 1 : 0)} ${unit}`;
 
               return (
                 <tr key={axis.id} className="border-b border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -140,22 +160,22 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
                     {operatingSpeedRpm} RPM
                   </td>
                   <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono">
-                    {peakTorqueNm.toFixed(1)} Nm
+                    {Number(toDisplay(peakTorqueNm, 'torque', torqueUnit)).toFixed(1)} {torqueUnit}
                   </td>
                   <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono">
-                    {dyn.totalInertiaKgCm2.toFixed(2)}
+                    {Number(toDisplay(dyn.totalInertiaKgCm2, 'inertia', inertiaUnit)).toFixed(2)}
                   </td>
                   <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono font-bold text-rose-700 dark:text-rose-400 bg-rose-50/40 dark:bg-rose-950/20">
-                    {stopTimeWithSafety} s
+                    {stopTimeWithSafety}
                   </td>
                   <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono text-rose-700 dark:text-rose-400 bg-rose-50/40 dark:bg-rose-950/20">
-                    {(stop.stopRev * safetyBufferFactor).toFixed(2)} rev
+                    {stopRevWithSafety}
                   </td>
                   <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono font-bold text-amber-800 dark:text-amber-300 bg-amber-50/40 dark:bg-amber-950/20">
-                    {stopDistWithSafety} {unit}
+                    {stopDistWithSafety}
                   </td>
                   <td className="p-2 border border-slate-200 dark:border-slate-700 text-center text-slate-500 font-mono">
-                    ≥ {(stop.stopDistanceMm * (safetyBufferFactor + 0.3)).toFixed(0)} {unit}
+                    {bufferText}
                   </td>
                 </tr>
               );
@@ -166,7 +186,7 @@ export const MaxStopModal: React.FC<MaxStopModalProps> = ({ isOpen, onClose, dat
         <div className="mt-4 p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded text-[11px] text-amber-900 dark:text-amber-200 flex items-start space-x-2">
           <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
           <div>
-            <strong>Safety Note:</strong> Mechanical end-stops and limit switches must be located at a distance greater than the recommended buffer past software limits to ensure fail-safe stopping without mechanical collision.
+            <strong>Safety Note:</strong> {t('maxStop.note')}
           </div>
         </div>
       </div>

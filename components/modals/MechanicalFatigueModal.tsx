@@ -8,6 +8,7 @@ import {
   calculateAxisDynamics,
   ScrewBearingSupport
 } from '../../utils/physics';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 
 interface MechanicalFatigueModalProps {
@@ -21,6 +22,7 @@ export const MechanicalFatigueModal: React.FC<MechanicalFatigueModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<'screw' | 'belt' | 'rack'>('screw');
 
   const p = useMemo(() => selectedAxis?.parameters ?? {}, [selectedAxis?.parameters]);
@@ -30,7 +32,9 @@ export const MechanicalFatigueModal: React.FC<MechanicalFatigueModalProps> = ({
   const [screwDia, setScrewDia] = useState<number>(p.screwDiameter || 25);
   const [screwLead, setScrewLead] = useState<number>(p.screwLead || p.feedConstant || 10);
   const [screwLength, setScrewLength] = useState<number>(p.screwLength || 800);
-  const [supportType, setSupportType] = useState<ScrewBearingSupport>('fixed-simple');
+  const [supportType, setSupportType] = useState<ScrewBearingSupport>(
+    (p.screwSupport as ScrewBearingSupport) || 'fixed-simple'
+  );
   const [screwAxialMax, setScrewAxialMax] = useState<number>(2500);
 
   // Timing Belt Parameters
@@ -39,19 +43,26 @@ export const MechanicalFatigueModal: React.FC<MechanicalFatigueModalProps> = ({
   const [beltWidth, setBeltWidth] = useState<number>(32);
 
   // Rack & Pinion Parameters
-  const [rackModule, setRackModule] = useState<number>(2.0);
+  const [rackModule, setRackModule] = useState<number>(Number(p.gearModule) || 2.0);
   const [pinionTeeth, setPinionTeeth] = useState<number>(p.pinionTeeth || 20);
-  const [rackFaceWidth, setRackFaceWidth] = useState<number>(24);
+  const [rackFaceWidth, setRackFaceWidth] = useState<number>(Number(p.rackFaceWidth) || 24);
 
   useEffect(() => {
     if (isOpen) {
       setScrewDia(p.screwDiameter || 25);
       setScrewLead(p.screwLead || p.feedConstant || 10);
       setScrewLength(p.screwLength || 800);
+      if (p.screwSupport) setSupportType(p.screwSupport as ScrewBearingSupport);
       setBeltPulleyDia(p.driverDiameter || 60);
+      setRackModule(Number(p.gearModule) || 2.0);
       setPinionTeeth(p.pinionTeeth || 20);
+      setRackFaceWidth(Number(p.rackFaceWidth) || 24);
+      const mech = String(p.mechanismType || '');
+      if (mech.includes('Belt')) setActiveTab('belt');
+      else if (mech.includes('Rack')) setActiveTab('rack');
+      else setActiveTab('screw');
     }
-  }, [isOpen, p.screwDiameter, p.screwLead, p.feedConstant, p.screwLength, p.driverDiameter, p.pinionTeeth]);
+  }, [isOpen, p.mechanismType, p.screwDiameter, p.screwLead, p.feedConstant, p.screwLength, p.screwSupport, p.driverDiameter, p.gearModule, p.pinionTeeth, p.rackFaceWidth]);
 
   const peakTorque = parseFloat(String(p.peakTorque || 15));
   const ratedSpeed = parseFloat(String(p.ratedSpeed || 2500));
@@ -95,7 +106,7 @@ export const MechanicalFatigueModal: React.FC<MechanicalFatigueModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Mechanical Transmission Fatigue & Life Limits (ISO 3408 & ISO 6336)"
+      title={t('fatigue.title')}
       subtitle={`Axis: ${selectedAxis?.label || 'Axis_1'} (i = ${gearboxRatio}:1) • Whirling Speed, Euler Buckling, Belt Preload & Tooth Safety`}
       icon={<ShieldAlert size={18} />}
       iconBgClass="bg-amber-600 text-white"
@@ -213,10 +224,10 @@ export const MechanicalFatigueModal: React.FC<MechanicalFatigueModalProps> = ({
                   onChange={(e) => setSupportType(e.target.value as ScrewBearingSupport)}
                   className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs"
                 >
-                  <option value="fixed-free">Fixed - Free (fn=0.34)</option>
-                  <option value="simple-simple">Simple - Simple (fn=0.97)</option>
-                  <option value="fixed-simple">Fixed - Simple (fn=1.50)</option>
-                  <option value="fixed-fixed">Fixed - Fixed (fn=2.19)</option>
+                  <option value="fixed-free">Fixed - Free (f=43.4)</option>
+                  <option value="simple-simple">Simple - Simple (f=121.9)</option>
+                  <option value="fixed-simple">Fixed - Simple (f=190.4)</option>
+                  <option value="fixed-fixed">Fixed - Fixed (f=276.3)</option>
                 </select>
               </div>
             </div>

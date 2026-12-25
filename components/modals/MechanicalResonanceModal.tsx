@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Activity, Waves, Sliders } from 'lucide-react';
 import { TreeNode } from '../../types';
 import { calculateTwoMassResonance, calculateAxisDynamics } from '../../utils/physics';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 import { InteractiveChart } from '../ui/InteractiveChart';
 
@@ -16,21 +17,22 @@ export const MechanicalResonanceModal: React.FC<MechanicalResonanceModalProps> =
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
   const p = useMemo(() => selectedAxis?.parameters ?? {}, [selectedAxis?.parameters]);
   const dyn = useMemo(() => calculateAxisDynamics(p), [p]);
 
-  const [motorInertia, setMotorInertia] = useState<number>(p.motorInertia || 2.5);
+  const [motorInertia, setMotorInertia] = useState<number>(dyn.motorInertiaKgCm2 || p.motorInertia || 2.5);
   const [loadInertia, setLoadInertia] = useState<number>(dyn.reflectedLoadInertiaKgCm2 || 7.5);
   const [stiffness, setStiffness] = useState<number>(p.gearboxTorsionalRigidity || 10.0);
   const [damping, setDamping] = useState<number>(0.05);
 
   useEffect(() => {
     if (isOpen) {
-      setMotorInertia(p.motorInertia || 2.5);
+      setMotorInertia(dyn.motorInertiaKgCm2 || p.motorInertia || 2.5);
       setLoadInertia(dyn.reflectedLoadInertiaKgCm2 || 7.5);
       setStiffness(p.gearboxTorsionalRigidity || 10.0);
     }
-  }, [isOpen, p.motorInertia, dyn.reflectedLoadInertiaKgCm2, p.gearboxTorsionalRigidity]);
+  }, [isOpen, dyn.motorInertiaKgCm2, p.motorInertia, dyn.reflectedLoadInertiaKgCm2, p.gearboxTorsionalRigidity]);
 
   const resonance = useMemo(() => {
     return calculateTwoMassResonance(
@@ -74,7 +76,7 @@ export const MechanicalResonanceModal: React.FC<MechanicalResonanceModalProps> =
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="2-Mass Flexibility & Mechanical Resonance Analysis"
+      title={t('resonance.title')}
       subtitle={`Axis: ${selectedAxis?.label || 'Current Axis'} (i = ${dyn.gearboxRatio}:1) • Anti-Resonance & Drive Notch Filter Synthesis`}
       icon={<Activity size={18} />}
       iconBgClass="bg-sky-600 text-white"

@@ -1,9 +1,9 @@
 /**
  * OPTIMUS-CAM® Spectral Dynamics & Elastodynamic Input Shaping Engine
  * Features:
- * 1. Radix-2 Cooley-Tukey FFT for acceleration frequency spectrum analysis.
- * 2. Harmonic resonance peak detector.
- * 3. Input Shaping (ZV / ZVD) vibration cancellation convolvers for flexible machine structures.
+ * 1. Radix-2 Cooley-Tukey FFT with zero-padding (never truncates 361-point cam signals).
+ * 2. Harmonic resonance peak detector (including fundamental bin i = 1).
+ * 3. Input Shaping (ZV / ZVD / ZVDD / EI) vibration cancellation convolvers.
  */
 
 export interface FftSpectrumPoint {
@@ -12,10 +12,12 @@ export interface FftSpectrumPoint {
   isHarmonicPeak: boolean;
 }
 
+export type ShaperType = 'ZV' | 'ZVD' | 'ZVDD' | 'EI';
+
 export interface InputShaperResult {
   naturalFreqHz: number;
   dampingRatio: number;
-  shaperType: 'ZV' | 'ZVD';
+  shaperType: ShaperType;
   impulseAmplitudes: number[];
   impulseTimesSec: number[];
   residualVibrationSuppressionPercent: number;
@@ -23,7 +25,8 @@ export interface InputShaperResult {
 }
 
 /**
- * In-place radix-2 Cooley-Tukey Fast Fourier Transform (FFT)
+ * In-place radix-2 Cooley-Tukey Fast Fourier Transform (FFT) with zero-padding
+ * so non-power-of-2 signals (e.g. 361-point cam profiles) retain the entire cycle.
  */
 export function computeFftSpectrum(
   signal: number[],
@@ -33,20 +36,21 @@ export function computeFftSpectrum(
     return [];
   }
 
-  // Find nearest power of 2 <= signal.length (supports up to 2048 samples)
+  const origLen = signal.length;
+  // Choose smallest power of 2 >= origLen (capped at 4096)
   let n = 1;
-  while (n * 2 <= signal.length && n * 2 <= 2048) {
+  while (n < origLen && n < 4096) {
     n *= 2;
   }
+  const activeLen = Math.min(origLen, n);
 
   const real = new Float64Array(n);
   const imag = new Float64Array(n);
 
-  for (let i = 0; i < n; i++) {
-    // Apply Hann window to minimize spectral leakage
-    const window = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (n - 1)));
+  for (let i = 0; i < activeLen; i++) {
+    // Periodic Hann window (coherent gain = exactly 0.5)
+    const window = 0.5 * (1 - Math.cos((2 * Math.PI * i) / activeLen));
     real[i] = signal[i] * window;
-    imag[i] = 0;
   }
 
   // Bit reversal permutation
@@ -98,14 +102,13 @@ export function computeFftSpectrum(
     }
   }
 
-  // Extract magnitude spectrum up to Nyquist frequency (N/2)
+  // Extract magnitude spectrum up to Nyquist (normalize by activeLen to compensate zero-padding)
   const numFreqs = n / 2;
   const spectrum: FftSpectrumPoint[] = [];
   const freqResolution = samplingRateHz / n;
 
   for (let i = 0; i < numFreqs; i++) {
-    // Hann coherent gain compensation (* 2.0) and proper DC (i = 0) scaling (no *2 factor)
-    const rawMag = Math.sqrt(real[i] * real[i] + imag[i] * imag[i]) / n;
+    const rawMag = Math.sqrt(real[i] * real[i] + imag[i] * imag[i]) / activeLen;
     const mag = i === 0 ? rawMag * 2.0 : rawMag * 4.0;
     spectrum.push({
       frequencyHz: parseFloat((i * freqResolution).toFixed(1)),
@@ -117,16 +120,12 @@ export function computeFftSpectrum(
   const maxMag = spectrum.reduce((m, s) => Math.max(m, s.magnitude), 0);
   const peakThreshold = Math.max(0.05, maxMag * 0.12);
 
-  // Detect local harmonic peaks
-  for (let i = 2; i < spectrum.length - 2; i++) {
+  // Detect local harmonic peaks starting at fundamental bin i = 1
+  for (let i = 1; i < spectrum.length - 1; i++) {
     const cur = spectrum[i].magnitude;
-    if (
-      cur > peakThreshold &&
-      cur > spectrum[i - 1].magnitude &&
-      cur > spectrum[i + 1].magnitude &&
-      cur > spectrum[i - 2].magnitude &&
-      cur > spectrum[i + 2].magnitude
-    ) {
+    const leftOk = cur > spectrum[i - 1].magnitude && (i < 2 || cur > spectrum[i - 2].magnitude);
+    const rightOk = cur > spectrum[i + 1].magnitude && (i + 2 >= spectrum.length || cur > spectrum[i + 2].magnitude);
+    if (cur > peakThreshold && leftOk && rightOk) {
       spectrum[i].isHarmonicPeak = true;
     }
   }
@@ -135,14 +134,15 @@ export function computeFftSpectrum(
 }
 
 /**
- * Generates Zero Vibration (ZV) or Zero Vibration Derivative (ZVD) Input Shaper
- * Convolves the raw motion trajectory to eliminate resonant oscillations at f_n.
+ * Generates ZV, ZVD, ZVDD, or EI (5% tolerance) Input Shaper and convolves the
+ * motion trajectory using full unrounded floating-point weights to preserve DC gain = 1.
  */
 export function generateInputShapedProfile(
   rawPoints: Array<{ t: number; pos: number; vel: number; acc: number }>,
   naturalFreqHz: number = 25.0,
   dampingRatio: number = 0.05,
-  shaperType: 'ZV' | 'ZVD' = 'ZVD'
+  shaperType: ShaperType = 'ZVD',
+  eiVibrationTolerance: number = 0.05
 ): InputShaperResult {
   const safeFreq = Math.max(0.5, naturalFreqHz);
   const safeZeta = Math.min(0.95, Math.max(0, dampingRatio));
@@ -151,22 +151,34 @@ export function generateInputShapedProfile(
   const deltaTSec = Math.PI / omegaD;
   const K = Math.exp((-safeZeta * Math.PI) / sqrtZeta);
 
-  let impulseAmplitudes: number[];
-  let impulseTimesSec: number[];
+  let rawAmps: number[];
+  let rawTimes: number[];
 
   if (shaperType === 'ZV') {
-    const A1 = 1 / (1 + K);
-    const A2 = K / (1 + K);
-    impulseAmplitudes = [parseFloat(A1.toFixed(4)), parseFloat(A2.toFixed(4))];
-    impulseTimesSec = [0, parseFloat(deltaTSec.toFixed(4))];
+    rawAmps = [1 / (1 + K), K / (1 + K)];
+    rawTimes = [0, deltaTSec];
+  } else if (shaperType === 'ZVDD') {
+    const den = Math.pow(1 + K, 3);
+    rawAmps = [1 / den, (3 * K) / den, (3 * K * K) / den, (K * K * K) / den];
+    rawTimes = [0, deltaTSec, 2 * deltaTSec, 3 * deltaTSec];
+  } else if (shaperType === 'EI') {
+    // Extra-Insensitive 3-impulse shaper (Singhose et al., generalized damped form)
+    const vTol = Math.max(0.01, Math.min(0.2, eiVibrationTolerance));
+    const a1 = (1 + vTol) / 4;
+    const a2 = ((1 - vTol) / 2) * K;
+    const a3 = ((1 + vTol) / 4) * K * K;
+    const norm = a1 + a2 + a3;
+    rawAmps = [a1 / norm, a2 / norm, a3 / norm];
+    rawTimes = [0, deltaTSec, 2 * deltaTSec];
   } else {
+    // ZVD
     const den = Math.pow(1 + K, 2);
-    const A1 = 1 / den;
-    const A2 = (2 * K) / den;
-    const A3 = (K * K) / den;
-    impulseAmplitudes = [parseFloat(A1.toFixed(4)), parseFloat(A2.toFixed(4)), parseFloat(A3.toFixed(4))];
-    impulseTimesSec = [0, parseFloat(deltaTSec.toFixed(4)), parseFloat((2 * deltaTSec).toFixed(4))];
+    rawAmps = [1 / den, (2 * K) / den, (K * K) / den];
+    rawTimes = [0, deltaTSec, 2 * deltaTSec];
   }
+
+  const impulseAmplitudes = rawAmps.map((a) => parseFloat(a.toFixed(4)));
+  const impulseTimesSec = rawTimes.map((t) => parseFloat(t.toFixed(4)));
 
   if (!rawPoints || rawPoints.length === 0) {
     return {
@@ -180,21 +192,20 @@ export function generateInputShapedProfile(
     };
   }
 
-  // Discrete convolution supporting arbitrary/non-uniform timestamps
   const shapedPoints: Array<{ t: number; pos: number; vel: number; acc: number }> = [];
   const tStart = rawPoints[0].t;
   const tEnd = rawPoints[rawPoints.length - 1].t;
-  const rawSpan = Math.max(0.01, tEnd - tStart);
-  const dtRaw = rawPoints.length > 1 ? (rawPoints[1].t - rawPoints[0].t) : 0.01;
-  const dt = Math.max(0.001, Math.min(0.02, dtRaw > 0 ? dtRaw : rawSpan / Math.max(10, rawPoints.length)));
-  const totalExtraTime = impulseTimesSec[impulseTimesSec.length - 1];
+  const rawSpan = Math.max(1e-4, tEnd - tStart);
+  const dtRaw = rawPoints.length > 1 ? rawPoints[1].t - rawPoints[0].t : 0.01;
+  const dt = Math.max(1e-4, Math.min(0.02, dtRaw > 0 ? dtRaw : rawSpan / Math.max(10, rawPoints.length)));
+  const totalExtraTime = rawTimes[rawTimes.length - 1];
   const totalShapedDuration = tEnd + totalExtraTime;
   const numSteps = Math.max(1, Math.min(20000, Math.ceil((totalShapedDuration - tStart) / dt)));
+  const actualDt = (totalShapedDuration - tStart) / numSteps;
 
   const getInterpolated = (tTarget: number) => {
-    if (tTarget <= tStart) return rawPoints[0];
-    if (tTarget >= tEnd) return rawPoints[rawPoints.length - 1];
-    // Binary search for segment containing tTarget
+    if (tTarget <= tStart) return { pos: rawPoints[0].pos, vel: 0, acc: 0 };
+    if (tTarget >= tEnd) return { pos: rawPoints[rawPoints.length - 1].pos, vel: 0, acc: 0 };
     let lo = 0;
     let hi = rawPoints.length - 1;
     while (hi - lo > 1) {
@@ -214,17 +225,14 @@ export function generateInputShapedProfile(
   };
 
   for (let i = 0; i <= numSteps; i++) {
-    const t = tStart + i * dt;
+    const t = i === numSteps ? totalShapedDuration : tStart + i * actualDt;
     let sPos = 0, sVel = 0, sAcc = 0;
 
-    for (let k = 0; k < impulseAmplitudes.length; k++) {
-      const Ai = impulseAmplitudes[k];
-      const ti = impulseTimesSec[k];
-      // Evaluate clamped initial state for t - ti < tStart so non-zero initial pos has no step jump
-      const pt = getInterpolated(t - ti);
-      sPos += Ai * pt.pos;
-      sVel += Ai * pt.vel;
-      sAcc += Ai * pt.acc;
+    for (let k = 0; k < rawAmps.length; k++) {
+      const pt = getInterpolated(t - rawTimes[k]);
+      sPos += rawAmps[k] * pt.pos;
+      sVel += rawAmps[k] * pt.vel;
+      sAcc += rawAmps[k] * pt.acc;
     }
 
     shapedPoints.push({
@@ -238,18 +246,17 @@ export function generateInputShapedProfile(
   // Analytical residual vibration sensitivity across +/- 5% natural frequency mismatch
   const freqErrors = [0.95, 1.0, 1.05];
   let maxResidual = 0;
+  const tLast = rawTimes[rawTimes.length - 1];
   for (const r of freqErrors) {
     const wTest = 2 * Math.PI * safeFreq * r * sqrtZeta;
     const sigmaTest = safeZeta * 2 * Math.PI * safeFreq * r;
-    const tLast = impulseTimesSec[impulseTimesSec.length - 1];
     let cSum = 0, sSum = 0;
-    for (let k = 0; k < impulseAmplitudes.length; k++) {
-      const decay = Math.exp(-sigmaTest * (tLast - impulseTimesSec[k]));
-      cSum += impulseAmplitudes[k] * decay * Math.cos(wTest * impulseTimesSec[k]);
-      sSum += impulseAmplitudes[k] * decay * Math.sin(wTest * impulseTimesSec[k]);
+    for (let k = 0; k < rawAmps.length; k++) {
+      const decay = Math.exp(-sigmaTest * (tLast - rawTimes[k]));
+      cSum += rawAmps[k] * decay * Math.cos(wTest * rawTimes[k]);
+      sSum += rawAmps[k] * decay * Math.sin(wTest * rawTimes[k]);
     }
-    const vRes = Math.sqrt(cSum * cSum + sSum * sSum);
-    maxResidual = Math.max(maxResidual, vRes);
+    maxResidual = Math.max(maxResidual, Math.sqrt(cSum * cSum + sSum * sSum));
   }
   const suppressionPct = parseFloat(Math.max(0, Math.min(99.9, (1 - maxResidual) * 100)).toFixed(1));
 

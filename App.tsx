@@ -10,8 +10,9 @@ import { ModalShell } from './components/ui/ModalShell';
 import { ToastProvider, useToast } from './components/ui/Toast';
 import { CommandPalette } from './components/ui/CommandPalette';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
-import { MotorSpec, DriveSpec, GearboxSpec } from './types';
+import { MotorSpec, DriveSpec, GearboxSpec, TreeNode, CamTable } from './types';
 import type { GearboxOptimizationOption } from './utils/physics';
+import type { AutoSizerCandidate } from './utils/drivetrainAutoSizer';
 import { ModalId, MODAL_COMPONENTS, ComponentDatasheetModal, type AnyModalProps } from './modalRegistry';
 
 import { useProjectStore } from './store/useProjectStore';
@@ -480,12 +481,31 @@ const AppContent = () => {
         data,
         camTables,
         onApplyScenario: (axisId: string, patch: Record<string, unknown>) => updateNode(axisId, patch)
+      },
+      autoSizer: {
+        ...axisProps,
+        data,
+        camTables,
+        onApplyDrivetrain: (axisId: string, candidate: AutoSizerCandidate) => {
+          updateNode(axisId, candidate.patch);
+          toast.success(
+            `${candidate.motor.model} + ${candidate.drive.model}${candidate.gearbox ? ` + ${candidate.gearbox.model}` : ' (Direct)'}`
+          );
+        }
+      },
+      projectTemplates: {
+        ...common,
+        isDirty,
+        onLoadTemplate: (tplData: TreeNode[], tplCamTables: CamTable[], name: string) => {
+          loadProject(tplData, tplCamTables);
+          toast.success(`${t('templates.loadedToast')}: ${name}`);
+        }
       }
     };
     return byId;
     // Handlers only depend on data + selectedNodeId; recreation on those changes is intended.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, selectedNodeId, camTables, docTab]);
+  }, [data, selectedNodeId, camTables, docTab, isDirty]);
 
   const ActiveModal = openModal ? MODAL_COMPONENTS[openModal] : null;
 
@@ -536,7 +556,7 @@ const AppContent = () => {
         title={t('confirm.deleteTitle')}
         message={
           <>
-            {t('confirm.deletePrompt')} <br />
+            {t('confirm.deleteMsg')} <br />
             <span className="font-bold">"{nodeToDelete?.label}"</span>?
           </>
         }
@@ -547,8 +567,8 @@ const AppContent = () => {
 
       <ConfirmationModal
         isOpen={newProjectConfirmOpen}
-        title={t('confirm.newProjectTitle')}
-        message={t('confirm.newProjectMessage')}
+        title={t('confirm.newTitle')}
+        message={t('confirm.newMsg')}
         onConfirm={handleConfirmNewProject}
         onCancel={() => setNewProjectConfirmOpen(false)}
         variant="danger"
@@ -557,7 +577,7 @@ const AppContent = () => {
       <ModalShell
         isOpen={saveAsOpen}
         onClose={() => setSaveAsOpen(false)}
-        title={t('menu.saveAs')}
+        title={t('menu.file.saveAs')}
         maxWidthClass="max-w-md"
         footer={
           <div className="flex justify-end space-x-2 w-full">
@@ -580,7 +600,7 @@ const AppContent = () => {
       >
         <div className="space-y-2">
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-            Project Filename
+            {t('saveAs.label')}
           </label>
           <input
             type="text"
@@ -607,8 +627,8 @@ const AppContent = () => {
       <ModalShell
         isOpen={isWizardOpen}
         onClose={() => setIsWizardOpen(false)}
-        title="EasySize Quick Sizing Wizard"
-        subtitle="Guided 5-step mechanical & electromechanical axis configuration"
+        title={t('wizard.modalTitle')}
+        subtitle={t('wizard.modalSubtitle')}
         icon={<Wand2 size={18} />}
         iconBgClass="bg-amber-600 text-white"
         maxWidthClass="max-w-5xl"

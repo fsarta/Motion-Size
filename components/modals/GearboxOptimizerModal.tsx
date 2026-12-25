@@ -3,8 +3,11 @@ import { Sparkles, ArrowRight, AlertTriangle } from 'lucide-react';
 import { TreeNode } from '../../types';
 import { findOptimalGearboxRatios, GearboxOptimizationOption } from '../../utils/physics';
 import { evaluateAxisMotionProfile } from '../../utils/motionSimulation';
-import { getFullGearboxCatalog } from '../../catalogData';
+import { useCatalogs } from '../../utils/catalogLoader';
 import { useProjectStore } from '../../store/useProjectStore';
+import { useI18n } from '../../i18n/I18nContext';
+import { useUnitSystem } from '../../utils/unitSystem';
+import { getDefaultUnitForSystem, toDisplay } from '../../utils/unitConversion';
 import { ModalShell } from '../ui/ModalShell';
 
 interface GearboxOptimizerModalProps {
@@ -20,9 +23,14 @@ export const GearboxOptimizerModal: React.FC<GearboxOptimizerModalProps> = ({
   selectedAxis,
   onApplyGearbox
 }) => {
+  const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
+  const torqueUnit = getDefaultUnitForSystem('torque', unitSystem);
+  const fmtT = (nm: number, d = 2) => `${Number(toDisplay(nm, 'torque', torqueUnit)).toFixed(d)} ${torqueUnit}`;
   const { data, camTables } = useProjectStore();
+  const { catalogs } = useCatalogs();
   const p = selectedAxis?.parameters || {};
-  const catalog = useMemo(() => getFullGearboxCatalog(), []);
+  const catalog = catalogs.gearboxes;
 
   const evalResult = useMemo(() => {
     if (!selectedAxis) return null;
@@ -36,7 +44,28 @@ export const GearboxOptimizerModal: React.FC<GearboxOptimizerModalProps> = ({
     const currentRatio = Math.max(0.1, dyn.gearboxRatio || 1);
     const loadRmsSpeedRpm = evalResult.avgOutputSpeedRpm;
     const loadPeakSpeedRpm = evalResult.metrics.peakSpeed / currentRatio;
-    const loadPeakTorqueNm = Math.max(1, evalResult.metrics.peakTorque * currentRatio);
+    // Pure load-side torque excluding motor+gearbox rotor inertia acceleration
+    const jMotorGb = dyn.motorAndGearboxInertiaKgM2;
+    const pureLoadPeakTorqueNm = Math.max(
+      0.5,
+      evalResult.timeSeries.reduce((maxT, pt) => {
+        const feed = dyn.linearFeedPerRevMm > 0 ? dyn.linearFeedPerRevMm : (p.axisUsage === 'Linear' ? 10 : 360);
+        const alphaMotor = pt.acc * (p.axisUsage === 'Linear' ? (2 * Math.PI * currentRatio) / feed : (Math.PI * currentRatio) / 180);
+        const loadT = Math.abs(pt.torque - jMotorGb * alphaMotor) * currentRatio;
+        return Math.max(maxT, loadT);
+      }, 0)
+    );
+    const pureLoadRmsTorqueNm = Math.max(
+      0.1,
+      Math.sqrt(
+        evalResult.timeSeries.reduce((acc, pt) => {
+          const feed = dyn.linearFeedPerRevMm > 0 ? dyn.linearFeedPerRevMm : (p.axisUsage === 'Linear' ? 10 : 360);
+          const alphaMotor = pt.acc * (p.axisUsage === 'Linear' ? (2 * Math.PI * currentRatio) / feed : (Math.PI * currentRatio) / 180);
+          const loadT = (pt.torque - jMotorGb * alphaMotor) * currentRatio;
+          return acc + loadT * loadT;
+        }, 0) / Math.max(1, evalResult.timeSeries.length)
+      )
+    );
     const loadPeakAccelRadS2 = evalResult.peakAccelRadS2;
     const motorPeakSpeedLimitRpm = parseFloat(String(p.peakSpeed || 6000));
 
@@ -46,17 +75,18 @@ export const GearboxOptimizerModal: React.FC<GearboxOptimizerModalProps> = ({
       dyn.motorInertiaKgCm2 || parseFloat(String(p.motorInertia || 2.5)),
       loadRmsSpeedRpm,
       loadPeakSpeedRpm,
-      loadPeakTorqueNm,
+      pureLoadPeakTorqueNm,
       loadPeakAccelRadS2,
-      motorPeakSpeedLimitRpm
+      motorPeakSpeedLimitRpm,
+      pureLoadRmsTorqueNm
     );
-  }, [catalog, evalResult, dyn, p.motorInertia, p.peakSpeed]);
+  }, [catalog, evalResult, dyn, p.motorInertia, p.peakSpeed, p.axisUsage]);
 
   return (
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Intelligent Transmission Ratio Optimizer (i_opt Solver)"
+      title={t('iOpt.title')}
       subtitle={`Multi-Criteria Analysis across ${catalog.length} Planetary Gearboxes • Load-Side Inertia Matching & Energy Optimization`}
       icon={<Sparkles size={18} />}
       iconBgClass="bg-violet-600 text-white"
@@ -71,7 +101,7 @@ export const GearboxOptimizerModal: React.FC<GearboxOptimizerModalProps> = ({
             onClick={onClose}
             className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded font-bold text-xs shrink-0"
           >
-            Close
+            {t('common.close')}
           </button>
         </div>
       }
@@ -165,7 +195,7 @@ export const GearboxOptimizerModal: React.FC<GearboxOptimizerModalProps> = ({
                   <div>
                     <span className="text-[10px] text-slate-400 block">Motor RMS Torque</span>
                     <strong className="font-mono text-emerald-800 dark:text-emerald-400">
-                      {opt.requiredRmsTorqueNm} Nm
+                      {fmtT(opt.requiredRmsTorqueNm)}
                     </strong>
                   </div>
                   <div>

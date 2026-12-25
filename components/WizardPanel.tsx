@@ -18,6 +18,8 @@ import { evaluateAxisMotionProfile } from '../utils/motionSimulation';
 import { useCatalogs } from '../utils/catalogLoader';
 import { useToast } from './ui/Toast';
 import { useI18n } from '../i18n/I18nContext';
+import { useUnitSystem } from '../utils/unitSystem';
+import { formatWithSystemUnit } from '../utils/unitConversion';
 import { MotorSpec, NodeParameters, SizingMetrics, TreeNode } from '../types';
 
 const WizardButton = ({
@@ -52,6 +54,7 @@ const WizardButton = ({
 
 export const WizardPanel = () => {
   const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
   const { addWizardAxis, setIsWizardOpen, camTables } = useProjectStore();
   const { catalogs } = useCatalogs();
   const toast = useToast();
@@ -77,7 +80,7 @@ export const WizardPanel = () => {
         type: 'S-Curve',
         duration: 0.8,
         distance: 250,
-        velocity: 625,
+        velocity: 0,
         accel: 0,
         decel: 0,
         jerk: 0,
@@ -107,7 +110,7 @@ export const WizardPanel = () => {
       updateData({
         axisUsage: 'Linear',
         feedConstant: 10,
-        mechanismType: ['Ball Screw', 'Belt', 'Rack & Pinion'].includes(data.mechanismType || '')
+        mechanismType: ['Ball Screw', 'Belt', 'Rack and Pinion'].includes(data.mechanismType || '')
           ? data.mechanismType
           : 'Ball Screw'
       });
@@ -115,7 +118,7 @@ export const WizardPanel = () => {
       updateData({
         axisUsage: 'Rotary',
         feedConstant: 360,
-        mechanismType: 'Rotary Table'
+        mechanismType: 'Rotation Table'
       });
     }
   };
@@ -374,9 +377,9 @@ export const WizardPanel = () => {
                     loadReflectedInertiaKgM2={dynamics.reflectedLoadInertiaKgM2}
                     motorAndGearboxInertiaKgM2={dynamics.motorAndGearboxInertiaKgM2}
                     totalInertia={dynamics.totalInertiaKgM2}
-                    friction={dynamics.frictionForceN}
+                    friction={dynamics.frictionTorqueNm}
                     efficiency={dynamics.combinedEfficiency}
-                    gravityForce={dynamics.gravityForceN}
+                    gravityForce={dynamics.staticLoadTorqueNm}
                     onSizingMetricsChange={setSizingMetrics}
                     onProfileChange={(d) => setSingleData('motionProfileData', d)}
                     params={data}
@@ -398,7 +401,7 @@ export const WizardPanel = () => {
                       RMS Torque Req
                     </span>
                     <strong className="text-base font-mono text-sky-700 dark:text-sky-300">
-                      {effectiveMetrics.rmsTorque.toFixed(2)} Nm
+                      {formatWithSystemUnit(effectiveMetrics.rmsTorque, 'torque', unitSystem, 2)}
                     </strong>
                   </div>
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
@@ -406,7 +409,7 @@ export const WizardPanel = () => {
                       Peak Torque Req
                     </span>
                     <strong className="text-base font-mono text-amber-700 dark:text-amber-400">
-                      {effectiveMetrics.peakTorque.toFixed(2)} Nm
+                      {formatWithSystemUnit(effectiveMetrics.peakTorque, 'torque', unitSystem, 2)}
                     </strong>
                   </div>
                   <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
@@ -422,7 +425,7 @@ export const WizardPanel = () => {
                       Reflected Load Jₗ
                     </span>
                     <strong className="text-base font-mono">
-                      {dynamics.reflectedLoadInertiaKgCm2.toFixed(2)} kg·cm²
+                      {formatWithSystemUnit(dynamics.reflectedLoadInertiaKgCm2, 'inertia', unitSystem, 2)}
                     </strong>
                   </div>
                 </div>

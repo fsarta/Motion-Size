@@ -138,6 +138,7 @@ export interface AxisParameters {
   cycleMax?: number;
   camTableName?: string;
   pinionTeeth?: number;
+  phaseOffsetSec?: number;
 }
 
 export interface GroupParameters {

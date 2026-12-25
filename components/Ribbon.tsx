@@ -4,7 +4,7 @@ import {
   Box, PlusSquare, Table, Undo2, Redo2, Wand2, Boxes, Check, Globe,
   SlidersHorizontal, BatteryCharging, Waves, Code, FileSpreadsheet,
   Thermometer, Sparkles, GitBranch, ShieldAlert, Scissors, Lock, Cpu, Cog,
-  Search, Sun, Moon, Columns
+  Search, Sun, Moon, Columns, LayoutTemplate, Zap
 } from 'lucide-react';
 import { useProjectStore } from '../store/useProjectStore';
 import { useI18n } from '../i18n/I18nContext';
@@ -199,6 +199,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
             </button>
             <Dropdown show={activeMenu === 'File'}>
               <MenuItem label={t('menu.file.new')} onClick={() => handleAction(onNew)} />
+              <MenuItem label={t('menu.file.templates')} onClick={() => handleAction(openModal('projectTemplates'))} />
               <MenuItem label={t('menu.file.open')} onClick={() => handleAction(onOpen)} />
               <MenuDivider />
               <MenuItem label={`${t('menu.file.save')} (Ctrl+S)`} onClick={() => handleAction(onSave)} />
@@ -266,6 +267,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
               <MenuItem label={t('menu.tools.scopeTrace')} onClick={() => handleAction(openModal('scopeTrace'))} />
               <MenuItem label={t('menu.tools.thermal')} onClick={() => handleAction(openModal('thermalSim'))} />
               <MenuItem label={t('menu.tools.gearboxOptimizer')} onClick={() => handleAction(openModal('gearboxOptimizer'))} />
+              <MenuItem label={t('menu.tools.autoSizer')} onClick={() => handleAction(openModal('autoSizer'))} />
               <MenuItem label={t('menu.tools.singleLine')} onClick={() => handleAction(openModal('singleLine'))} />
               <MenuDivider />
               <MenuItem label={t('menu.tools.optimusCam')} onClick={() => handleAction(openModal('optimusCam'))} />
@@ -456,6 +458,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
         {activeRibbonTab === 'project' && (
           <>
             <RibbonButton icon={<File size={18} className="text-blue-600" />} label={t('ribbon.new')} onClick={onNew} />
+            <RibbonButton icon={<LayoutTemplate size={18} className="text-sky-600" />} label={t('ribbon.templates')} onClick={openModal('projectTemplates')} />
             <RibbonButton icon={<FolderOpen size={18} className="text-amber-600" />} label={t('ribbon.open')} onClick={onOpen} />
             <RibbonButton icon={<Save size={18} className="text-emerald-600" />} label={t('ribbon.save')} onClick={onSave} />
             <Separator />
@@ -470,7 +473,8 @@ export const Ribbon: React.FC<RibbonProps> = ({
 
         {activeRibbonTab === 'sizing' && (
           <>
-            <RibbonButton icon={<SlidersHorizontal size={18} className="text-sky-600" />} label={t('ribbon.catalog')} onClick={openModal('catalog')} highlight />
+            <RibbonButton icon={<SlidersHorizontal size={18} className="text-sky-600" />} label={t('ribbon.catalog')} onClick={openModal('catalog')} />
+            <RibbonButton icon={<Zap size={18} className="text-indigo-600" />} label={t('ribbon.autoSizer')} onClick={openModal('autoSizer')} highlight />
             <RibbonButton icon={<Sparkles size={18} className="text-purple-600" />} label={t('ribbon.iOpt')} onClick={openModal('gearboxOptimizer')} />
             <RibbonButton icon={<Cpu size={18} className="text-blue-600" />} label={t('ribbon.directDrive')} onClick={openModal('directDrive')} />
             <RibbonButton icon={<Columns size={18} className="text-indigo-600" />} label={t('ribbon.scenarioCompare')} onClick={openModal('scenarioCompare')} />

@@ -32,7 +32,7 @@ export const TransmissionCalculatorModal: React.FC<TransmissionCalculatorModalPr
   title
 }) => {
   const [components, setComponents] = useState<TransmissionComponent[]>([
-    { id: 1, type: 'Gear box', name: 'Main Gearbox', motorSideRatio: 5, loadSideRatio: 1, inertia: 77.067, torque: 8.07, efficiency: 0.94 }
+    { id: 1, type: 'Gear box', name: 'Main Gearbox', motorSideRatio: 5, loadSideRatio: 1, inertia: 0, torque: 0, efficiency: 0.97 }
   ]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isInertiaCalcOpen, setIsInertiaCalcOpen] = useState(false);

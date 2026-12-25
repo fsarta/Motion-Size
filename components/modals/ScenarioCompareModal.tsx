@@ -7,11 +7,13 @@ import {
   calculateDriveCurrentVerification,
   calculateEquivalentBearingLife,
   calculateMotorLifeCycleCost,
-  calculateThermalDerating
+  calculateThermalDerating,
+  resolveAxisBusVoltage
 } from '../../utils/physics';
 import { useCatalogs } from '../../utils/catalogLoader';
 import { ModalShell } from '../ui/ModalShell';
 import { useToast } from '../ui/Toast';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface ScenarioDraft {
   id: string;
@@ -38,6 +40,7 @@ export const ScenarioCompareModal: React.FC<ScenarioCompareModalProps> = ({
   camTables,
   onApplyScenario
 }) => {
+  const { t } = useI18n();
   const toast = useToast();
   const { catalogs } = useCatalogs();
   const baseParams = useMemo(() => selectedAxis?.parameters ?? {}, [selectedAxis?.parameters]);
@@ -76,7 +79,8 @@ export const ScenarioCompareModal: React.FC<ScenarioCompareModalProps> = ({
   const evaluated = useMemo(() => {
     const motors = catalogs.motors;
     const drives = catalogs.drives;
-    const busV = Number(baseParams.nominalBusVoltage || baseParams.busVoltage) || 540;
+    const parentGroup = data.find((g) => g.children?.some((c) => c.id === selectedAxis?.id));
+    const busV = resolveAxisBusVoltage(baseParams, parentGroup?.parameters);
     const ambientTemp = baseParams.ambientTemp != null ? Number(baseParams.ambientTemp) : 40;
     const altitude = Number(baseParams.altitude) || 1000;
     const derating = calculateThermalDerating(ambientTemp, altitude);
@@ -145,11 +149,14 @@ export const ScenarioCompareModal: React.FC<ScenarioCompareModalProps> = ({
             )
           : null;
 
-      const radialN = Math.max(80, Number(baseParams.externalForce) || 0, (Number(baseParams.massLoad) || 10) * 9.81 * 0.5);
+      const radialN = Math.max(80, Number(baseParams.externalForce) || 0, (Number(baseParams.massLoad) || 10) * 9.80665 * 0.5);
       const bearingLife = calculateEquivalentBearingLife(
+        20000,
+        motor?.maxRadialForce || 750,
+        motor?.ratedSpeed || 3000,
         radialN,
         Math.max(100, sim.metrics.rmsSpeed),
-        (motor?.maxRadialForce || 750) * 1.4,
+        'ball',
         0
       );
 
@@ -203,7 +210,7 @@ export const ScenarioCompareModal: React.FC<ScenarioCompareModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="What-If / A-B Sizing Scenario Comparator"
+      title={t('scenario.title')}
       subtitle={`Compare gearbox ratios & servomotors side-by-side for ${selectedAxis?.label || 'Active Axis'}`}
       icon={<Columns size={18} />}
       iconBgClass="bg-indigo-600 text-white"

@@ -25,7 +25,7 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
   appliedRadialForce = 0,
   appliedAxialForce = 0
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'electrical' | 'mechanical' | 'drawings'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'electrical' | 'mechanical'>('overview');
 
   useEffect(() => {
     if (isOpen) {
@@ -162,7 +162,7 @@ export const ComponentDatasheetModal: React.FC<ComponentDatasheetModalProps> = (
       </div>
 
       {/* Content Body */}
-      <div className="p-6 overflow-y-auto flex-1 space-y-6 print:p-0 print:overflow-visible">
+      <div className="p-6 overflow-y-auto flex-1 space-y-6 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 [&_table_td]:dark:border-slate-700 [&_table_tr:hover]:dark:bg-slate-800/60 [&_.border-gray-300]:dark:border-slate-700 [&_.bg-slate-100]:dark:bg-slate-800 [&_.bg-slate-50]:dark:bg-slate-800/70 [&_.text-gray-700]:dark:text-slate-300 [&_.text-gray-900]:dark:text-slate-100 [&_.text-gray-500]:dark:text-slate-400 [&_.text-slate-800]:dark:text-slate-100 [&_.text-slate-600]:dark:text-slate-300 [&_.divide-gray-200]:dark:divide-slate-700 print:p-0 print:overflow-visible print:bg-white print:text-slate-900">
 
           {/* MOTOR DATASHEET */}
           {type === 'motor' && motor && (

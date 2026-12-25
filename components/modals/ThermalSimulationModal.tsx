@@ -4,6 +4,7 @@ import { TreeNode } from '../../types';
 import { simulateDynamicThermalProfile } from '../../utils/physics';
 import { evaluateAxisMotionProfile } from '../../utils/motionSimulation';
 import { useProjectStore } from '../../store/useProjectStore';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 import { InteractiveChart } from '../ui/InteractiveChart';
 
@@ -18,6 +19,7 @@ export const ThermalSimulationModal: React.FC<ThermalSimulationModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
   const { data, camTables } = useProjectStore();
   const p = selectedAxis?.parameters || {};
   const ratedTorque = parseFloat(String(p.ratedTorque || 7.5));
@@ -44,8 +46,10 @@ export const ThermalSimulationModal: React.FC<ThermalSimulationModalProps> = ({
 
   const torqueProfilePoints = useMemo(() => {
     if (!evalResult || evalResult.timeSeries.length === 0) return [];
-    return evalResult.timeSeries.map((pt) => ({ t: pt.t, torqueNm: pt.torque }));
-  }, [evalResult]);
+    const origT = Math.max(0.001, evalResult.cycleTimeSec);
+    const scale = Math.max(0.1, cycleTime) / origT;
+    return evalResult.timeSeries.map((pt) => ({ t: pt.t * scale, torqueNm: pt.torque }));
+  }, [evalResult, cycleTime]);
 
   const thermal = useMemo(() => {
     return simulateDynamicThermalProfile(
@@ -86,7 +90,7 @@ export const ThermalSimulationModal: React.FC<ThermalSimulationModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Continuous Dynamic Thermal Simulation (2-Body ODE)"
+      title={t('thermal.title')}
       subtitle={`Motor: ${p.motorVendor || ''} ${p.motorModel || 'Servo Motor'} • Axis: ${selectedAxis?.label || 'Axis_1'}`}
       icon={<Thermometer size={18} />}
       iconBgClass="bg-orange-600 text-white"
@@ -123,7 +127,7 @@ export const ThermalSimulationModal: React.FC<ThermalSimulationModalProps> = ({
             {thermal.maxWindingTempC} <span className="text-xs font-normal">°C</span>
           </div>
           <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Limit: {thermal.windingLimitTempC} °C ({insClass})
+            Limit: {thermal.windingLimitTempC} °C | Steady-State: {thermal.steadyStateWindingTempC} °C
           </div>
         </div>
 

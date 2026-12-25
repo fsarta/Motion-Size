@@ -5,9 +5,17 @@ import {
   calculateThermalDerating,
   calculateVoltageSpeedEnvelope,
   calculateDriveCurrentVerification,
-  calculateHoldingBrakeVerification
+  calculateHoldingBrakeVerification,
+  calculatePwmAndCableEffects,
+  calculateEquivalentBearingLife,
+  calculateTwoMassResonance,
+  simulateDynamicThermalProfile,
+  calculateBallScrewFatigue,
+  calculateSharedDcBusEnergy,
+  resolveAxisBusVoltage,
+  ScrewBearingSupport
 } from '../../utils/physics';
-import { evaluateAxisMotionProfile } from '../../utils/motionSimulation';
+import { evaluateAxisMotionProfile, evaluatePowerGroupBus } from '../../utils/motionSimulation';
 import { useProjectStore } from '../../store/useProjectStore';
 import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
@@ -46,13 +54,71 @@ export const SystemCheckModal: React.FC<SystemCheckModalProps> = ({
   traverse(data);
 
   const issues: Issue[] = [];
+  const groups: TreeNode[] = [];
+  const collectGroups = (nodes: TreeNode[]) => {
+    for (const node of nodes) {
+      if (node.type === 'group') groups.push(node);
+      if (node.children) collectGroups(node.children);
+    }
+  };
+  collectGroups(data);
+
+  // Group-level shared DC bus braking resistor single-pulse overload check
+  groups.forEach((grp) => {
+    const busEval = evaluatePowerGroupBus(grp, data, camTables);
+    if (busEval.evaluations.length === 0) return;
+    const gp = grp.parameters || {};
+    const busV = Number(gp.nominalBusVoltage) || Math.round((Number(gp.supplyVoltage) || 400) * 1.35);
+    const chopperV = Math.round(busV * 1.25);
+    const totalCapUf =
+      busEval.axes.reduce((s, a) => s + (Number(a.parameters?.driveInternalBusCapacitance) || 1100), 0) +
+      Math.max(0, Number(gp.externalBusCapacitance) || 0);
+    const busSim = calculateSharedDcBusEnergy(
+      busEval.evaluations.map((ev, idx) => ({
+        axisName: ev.axisLabel,
+        timePoints: ev.electricalPower.timePoints,
+        powerWatts: ev.electricalPower.powerWatts,
+        phaseOffsetSec: Number(busEval.axes[idx]?.parameters?.phaseOffsetSec || 0)
+      })),
+      Math.max(0.5, Number(gp.cycleTime) || busEval.cycleTimeSec || 4),
+      busV,
+      chopperV,
+      Math.max(1, Number(gp.operatingHoursPerYear) || 4000),
+      Math.max(0, Number(gp.electricityCostPerKwh) || 0.22),
+      totalCapUf
+    );
+    if (!busSim.isPulseThermalSafe) {
+      issues.push({
+        type: 'warning',
+        axisLabel: grp.label || 'Power Group',
+        axisId: grp.id,
+        message: `Braking resistor single-pulse overload (${busSim.peakPulseEnergyJoules} J > ${busSim.resistorPulseCapacityJoules} J, ${busSim.pulseThermalUtilizationPercent}%).`,
+        recommendation: 'Add external DC bus capacitance or upgrade the braking resistor energy rating.'
+      });
+    }
+  });
 
   axes.forEach((axis) => {
     const p = axis.parameters || {};
     const label = axis.label || 'Axis';
+    const parentGroup = groups.find((g) => g.children?.some((c) => c.id === axis.id));
+    const gp = parentGroup?.parameters || {};
+    const busV = resolveAxisBusVoltage(p, gp);
+    const ambientTemp = p.ambientTemp !== undefined ? parseFloat(String(p.ambientTemp)) : 40;
+    const altitude = parseFloat(String(p.altitude || 1000));
+    const pwmKhz = Number(p.pwmFrequency) || 8;
+    const cableLengthM = Number(p.cableLength) || 25;
+    const cableSectionMm2 = Number(p.cableCrossSection) || 2.5;
     const evalRes = evaluateAxisMotionProfile(axis, data, camTables);
     const dyn = evalRes.dynamics;
     const metrics = evalRes.metrics;
+    const pwmEffects = calculatePwmAndCableEffects(
+      parseFloat(String(p.driveRatedCurrent || p.driveMaxCurrent || 10)),
+      pwmKhz,
+      cableLengthM,
+      cableSectionMm2,
+      busV
+    );
 
     // 1. Missing Motor
     if (!p.motorModel) {
@@ -79,8 +145,9 @@ export const SystemCheckModal: React.FC<SystemCheckModalProps> = ({
     // 3. Thermal S1 Torque & Peak Torque / Speed checks
     if (p.motorModel && p.ratedTorque) {
       const derating = calculateThermalDerating(
-        p.ambientTemp !== undefined ? parseFloat(String(p.ambientTemp)) : 40,
-        parseFloat(String(p.altitude || 1000))
+        ambientTemp,
+        altitude,
+        String(p.insulationClass || 'Class F (155°C)')
       );
       const effRatedT = parseFloat(String(p.ratedTorque)) * derating;
       const peakT = parseFloat(String(p.peakTorque || effRatedT * 2.5));
@@ -116,8 +183,7 @@ export const SystemCheckModal: React.FC<SystemCheckModalProps> = ({
         });
       }
 
-      // Voltage-Speed Envelope
-      const busV = Number(p.nominalBusVoltage || p.busVoltage) || 540;
+      // Voltage-Speed Envelope (resolved bus voltage + real cable resistance)
       const env = calculateVoltageSpeedEnvelope(
         {
           ratedTorque: parseFloat(String(p.ratedTorque)),
@@ -133,7 +199,8 @@ export const SystemCheckModal: React.FC<SystemCheckModalProps> = ({
         },
         busV,
         metrics.peakSpeed,
-        metrics.peakTorque
+        metrics.peakTorque,
+        pwmEffects.cableResistanceOhm
       );
       if (!env.isVoltageCompliant) {
         issues.push({
@@ -199,7 +266,7 @@ export const SystemCheckModal: React.FC<SystemCheckModalProps> = ({
       }
     }
 
-    // 6. Gearbox max input speed & torque check
+    // 6. Gearbox max input speed & torque checks (T2B peak + T2N nominal)
     if (p.gearboxModel) {
       if (p.gearboxMaxInputSpeed && metrics.peakSpeed > parseFloat(String(p.gearboxMaxInputSpeed))) {
         issues.push({
@@ -223,26 +290,209 @@ export const SystemCheckModal: React.FC<SystemCheckModalProps> = ({
           });
         }
       }
+      if (p.gearboxNominalTorque && evalRes.gearboxEqTorqueNm > parseFloat(String(p.gearboxNominalTorque))) {
+        issues.push({
+          type: 'warning',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Gearbox cubic-mean torque T2m (${evalRes.gearboxEqTorqueNm.toFixed(1)} Nm) exceeds nominal rating T2N (${p.gearboxNominalTorque} Nm).`,
+          recommendation: 'Select a gearbox with higher T2N rating to achieve design service life.'
+        });
+      }
     }
 
-    // 7. Inclination holding brake check
-    if (Math.abs(parseFloat(String(p.inclineAngle || 0))) > 20 && dyn.gravityTorqueNm > 0.5) {
+    // 7. Inclination holding brake check (|angle| > 5° or significant gravity torque, both static & thermal)
+    const absIncline = Math.abs(parseFloat(String(p.inclineAngle || 0)));
+    if ((absIncline > 5 || Math.abs(dyn.gravityTorqueNm) > 0.5) && Math.abs(dyn.gravityTorqueNm) > 0.2) {
       const brakeT = p.hasBrakeOption ? parseFloat(String(p.brakeTorque || 0)) : 0;
       const brakeCheck = calculateHoldingBrakeVerification(
-        dyn.gravityTorqueNm,
+        Math.abs(dyn.gravityTorqueNm),
         brakeT,
         metrics.peakSpeed,
         dyn.totalInertiaKgM2,
-        parseFloat(String(p.feedConstant || 10)),
-        dyn.gearboxRatio
+        dyn.linearFeedPerRevMm || parseFloat(String(p.feedConstant || 10)),
+        dyn.gearboxRatio,
+        1500,
+        Number(p.brakeEngagementTime) || 40,
+        p.axisUsage === 'Linear'
       );
-      if (!p.hasBrakeOption || !brakeCheck.isBrakeSafe) {
+      if (!p.hasBrakeOption || !brakeCheck.isBrakeSafe || !brakeCheck.isThermalSafe) {
         issues.push({
-          type: p.hasBrakeOption ? 'warning' : 'error',
+          type: !p.hasBrakeOption || !brakeCheck.isThermalSafe ? 'error' : 'warning',
           axisLabel: label,
           axisId: axis.id,
-          message: `Gravity torque ${dyn.gravityTorqueNm.toFixed(2)} Nm on ${p.inclineAngle}° incline — holding brake safety factor S = ${brakeCheck.safetyFactor} (min 2.0).`,
+          message: `Gravity torque ${Math.abs(dyn.gravityTorqueNm).toFixed(2)} Nm on ${p.inclineAngle || 0}° incline — brake safety factor S = ${brakeCheck.safetyFactor}${!brakeCheck.isThermalSafe ? ', thermal energy exceeded' : ''}.`,
           recommendation: 'Equip motor with a certified failsafe holding brake (S ≥ 2.0) or add mechanical counterweight.'
+        });
+      }
+    }
+
+    // 8. Drive vs Power Group supply voltage mismatch
+    if (p.driveSupplyVoltage && gp.supplyVoltage && Math.abs(Number(p.driveSupplyVoltage) - Number(gp.supplyVoltage)) > 80) {
+      issues.push({
+        type: 'error',
+        axisLabel: label,
+        axisId: axis.id,
+        message: `Drive rated voltage (${p.driveSupplyVoltage} Vac) mismatches power group supply (${gp.supplyVoltage} Vac).`,
+        recommendation: 'Select a servo drive matching the power group mains voltage or adjust supply configuration.'
+      });
+    }
+
+    // 9. Motor & Gearbox ISO 281 Bearing Life (< 10,000 h)
+    if (p.motorModel) {
+      const diaM = Math.max(0.01, (parseFloat(String(p.driverDiameter || p.pinionPCD || p.pinionDiameter || 40))) / 1000);
+      const radialMotorN = Math.max(10, (2 * metrics.rmsTorque) / diaM);
+      const mLife = calculateEquivalentBearingLife(
+        20000,
+        Number(p.maxRadialForce) || 750,
+        Number(p.ratedSpeed) || 3000,
+        radialMotorN,
+        Math.max(10, metrics.rmsSpeed || 1000),
+        'ball',
+        Math.max(0, Math.abs(dyn.gravityForceN)) * 0.25
+      );
+      if (mLife.lifeHours < 10000) {
+        issues.push({
+          type: 'warning',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Motor bearing life L10h is critical (${mLife.lifeHours.toLocaleString()} h < 10,000 h).`,
+          recommendation: 'Increase pulley/pinion diameter, reduce belt tension, or choose a larger motor frame.'
+        });
+      }
+      if (p.gearboxModel) {
+        const gLife = calculateEquivalentBearingLife(
+          20000,
+          Number(p.gearboxMaxRadialForce) || 1650,
+          Math.max(100, (Number(p.gearboxMaxInputSpeed) || 5000) / dyn.gearboxRatio),
+          radialMotorN * dyn.gearboxRatio,
+          Math.max(5, evalRes.avgOutputSpeedRpm || 200),
+          'ball',
+          Math.max(0, Math.abs(dyn.gravityForceN))
+        );
+        if (gLife.lifeHours < 10000) {
+          issues.push({
+            type: 'warning',
+            axisLabel: label,
+            axisId: axis.id,
+            message: `Gearbox output bearing life L10h is critical (${gLife.lifeHours.toLocaleString()} h < 10,000 h).`,
+            recommendation: 'Upgrade to a gearbox with higher permissible radial force Fr2.'
+          });
+        }
+      }
+    }
+
+    // 10. Cable voltage drop (> 3%) & PWM reflection peak (> 1100 V)
+    if (p.driveModel) {
+      if (!pwmEffects.isVoltageDropAcceptable) {
+        issues.push({
+          type: 'warning',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Motor cable voltage drop (${pwmEffects.voltageDropPercent}%) exceeds IEC 60204-1 limit (3.0%).`,
+          recommendation: `Increase cable cross-section above ${cableSectionMm2} mm² or shorten the ${cableLengthM} m run.`
+        });
+      }
+      if (!pwmEffects.isPeakVoltageSafe) {
+        issues.push({
+          type: 'warning',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `PWM reflection terminal peak (${pwmEffects.reflectionPeakVoltageV} V) exceeds insulation limit (1100 V).`,
+          recommendation: pwmEffects.filterRecommendation
+        });
+      }
+    }
+
+    // 11. 2-Mass Torsional Resonance (< 80 Hz)
+    if (p.motorModel && p.gearboxModel && dyn.motorInertiaKgCm2 > 0 && dyn.reflectedLoadInertiaKgCm2 > 0) {
+      const res = calculateTwoMassResonance(
+        dyn.motorInertiaKgCm2,
+        dyn.reflectedLoadInertiaKgCm2,
+        Number(p.gearboxTorsionalRigidity) || 6.5,
+        0.05,
+        dyn.gearboxRatio
+      );
+      if (res.resonanceFreqHz < 80) {
+        issues.push({
+          type: 'warning',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Low 2-mass torsional resonance frequency (${res.resonanceFreqHz} Hz < 80 Hz).`,
+          recommendation: 'Increase coupling/gearbox torsional stiffness, raise ratio, or enable notch filter / input shaping.'
+        });
+      }
+    }
+
+    // 12. 2-Body Dynamic Thermal Trip
+    if (p.motorModel && p.ratedTorque && evalRes.timeSeries.length > 0) {
+      const therm = simulateDynamicThermalProfile(
+        parseFloat(String(p.ratedTorque)),
+        parseFloat(String(p.peakTorque || Number(p.ratedTorque) * 2.5)),
+        ambientTemp,
+        String(p.insulationClass || 'Class F (155°C)'),
+        evalRes.cycleTimeSec,
+        evalRes.timeSeries.map((pt) => ({ t: pt.t, torqueNm: pt.torque })),
+        4,
+        Number(p.thermalTimeConstant) || undefined
+      );
+      if (therm.status === 'trip') {
+        issues.push({
+          type: 'error',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Dynamic thermal trip: winding temperature ${therm.maxWindingTempC}°C reaches limit ${therm.windingLimitTempC}°C.`,
+          recommendation: 'Select a larger motor frame, improve cooling, or increase cycle dwell time.'
+        });
+      }
+    }
+
+    // 13. Ball Screw Whirling, Buckling & DN checks
+    if (p.mechanismType === 'Ball Screw') {
+      const screwRpm = metrics.peakSpeed / Math.max(0.1, dyn.gearboxRatio);
+      const screwRes = calculateBallScrewFatigue(
+        Number(p.screwDiameter) || 25,
+        Number(p.screwLead) || Number(p.feedConstant) || 10,
+        Number(p.screwLength) || 800,
+        (p.screwSupport as ScrewBearingSupport) || 'fixed-simple',
+        Math.max(100, Math.abs(dyn.gravityForceN) + (Number(p.externalForce) || 0) + dyn.totalMovingMassKg * 10),
+        Math.max(50, Math.abs(dyn.gravityForceN) + (Number(p.externalForce) || 0)),
+        screwRpm,
+        18500
+      );
+      if (!screwRes.isSpeedSafe || !screwRes.isBucklingSafe || !screwRes.isDnSafe) {
+        issues.push({
+          type: !screwRes.isBucklingSafe ? 'error' : 'warning',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Ball screw mechanical limit: ${!screwRes.isSpeedSafe ? `whirling (${screwRpm.toFixed(0)} > ${screwRes.permissibleSpeedRpm} RPM) ` : ''}${!screwRes.isBucklingSafe ? `buckling SF=${screwRes.bucklingSafetyFactor} ` : ''}${!screwRes.isDnSafe ? `DN=${screwRes.dnValue}` : ''}`.trim(),
+          recommendation: 'Increase screw diameter, use fixed-fixed end bearings, or lower operating speed.'
+        });
+      }
+    }
+
+    // 14. Broken Master Axis or Cam Table link
+    if (p.profileType === 'Master/Follower' && p.masterAxis && p.masterAxis !== 'Virtual Master') {
+      const mLabel = String(p.masterAxis).includes('>') ? String(p.masterAxis).split('>')[1].trim() : String(p.masterAxis);
+      if (!axes.some((a) => a.label === mLabel)) {
+        issues.push({
+          type: 'error',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Broken Master/Follower link: master axis "${p.masterAxis}" not found in project.`,
+          recommendation: 'Re-assign an existing master axis or switch to Virtual Master.'
+        });
+      }
+    }
+    if (p.profileType === 'Camming') {
+      const camTarget = String(p.camTableName || p.camTableId || '');
+      if (!camTables.some((c) => c.name === camTarget || c.id === camTarget)) {
+        issues.push({
+          type: 'warning',
+          axisLabel: label,
+          axisId: axis.id,
+          message: `Cam table "${camTarget || '(none)'}" not found in project CamTables.`,
+          recommendation: 'Select a valid cam table or export one from Synchronism / OPTIMUS-CAM.'
         });
       }
     }
@@ -300,8 +550,8 @@ export const SystemCheckModal: React.FC<SystemCheckModalProps> = ({
             <div className="font-bold text-sm">{summaryHeading}</div>
             <div className="text-xs opacity-85">
               {isHealthy
-                ? 'All axes conform to dynamic torque/speed, DC bus voltage, thermal, drive current, and inertia constraints.'
-                : 'Review each flagged item below and click Fix Axis to jump directly to the affected axis.'}
+                ? t('check.allClear')
+                : `${t('check.errors')}: ${errorCount} · ${t('check.warnings')}: ${issues.filter((i) => i.type === 'warning').length}`}
             </div>
           </div>
         </div>

@@ -95,7 +95,8 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
                 I_cm_si = (3/10) * m * Math.pow(d1_m/2, 2);
              }
 
-             const I_total_si = (I_cm_si + m * Math.pow(r_offset_m, 2)) * updated.quantity * Math.pow(updated.ratio, 2);
+             const safeRatio = Math.max(0.001, updated.ratio || 1);
+             const I_total_si = ((I_cm_si + m * Math.pow(r_offset_m, 2)) * Math.max(0, updated.quantity)) / Math.pow(safeRatio, 2);
              updated.inertia = I_total_si * 10000;
              // Also back-calculate volume if possible? 
              if(updated.density > 0) updated.volume = m / updated.density;
@@ -159,7 +160,7 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
              <div className="p-1 border-r border-slate-300 dark:border-slate-700">Component Name</div>
              <div className="p-1 border-r border-slate-300 dark:border-slate-700">Type</div>
              <div className="p-1 border-r border-slate-300 dark:border-slate-700">Quantity</div>
-             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Ratio</div>
+             <div className="p-1 border-r border-slate-300 dark:border-slate-700">Reduction (i)</div>
              <div className="p-1 border-r border-slate-300 dark:border-slate-700">Mass</div>
              <div className="p-1 border-r border-slate-300 dark:border-slate-700">Inertia</div>
              <div className="p-1"></div>
@@ -355,17 +356,17 @@ export const InertiaCalculatorModal: React.FC<InertiaCalculatorModalProps> = ({
               {/* Formula Overlay */}
               <div className="absolute top-4 right-4 bg-white/90 dark:bg-slate-800/90 p-2 border border-slate-200 dark:border-slate-700 shadow-sm rounded text-lg font-serif text-slate-800 dark:text-slate-100">
                  {selectedComp.type === 'Hollow Cylinder' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m(D<sub>1</sub><sup>2</sup> + D<sub>2</sub><sup>2</sup>)</div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m(D<sub>1</sub><sup>2</sup> + D<sub>2</sub><sup>2</sup>)</div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty / i<sup>2</sup></span>
                  ) : selectedComp.type === 'Solid Cylinder' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m D<sub>1</sub><sup>2</sup></div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m D<sub>1</sub><sup>2</sup></div><div>8</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty / i<sup>2</sup></span>
                  ) : selectedComp.type === 'Cuboid' ? (
-                   <span>I<sub>H</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m(L<sup>2</sup> + W<sup>2</sup>)</div><div>12</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>H</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">m(L<sup>2</sup> + W<sup>2</sup>)</div><div>12</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty / i<sup>2</sup></span>
                  ) : selectedComp.type === 'Solid Sphere' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">2 m r<sup>2</sup></div><div>5</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">2 m r<sup>2</sup></div><div>5</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty / i<sup>2</sup></span>
                  ) : selectedComp.type === 'Hollow Sphere' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">2m(R<sup>5</sup>-r<sup>5</sup>)</div><div>5(R<sup>3</sup>-r<sup>3</sup>)</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">2m(R<sup>5</sup>-r<sup>5</sup>)</div><div>5(R<sup>3</sup>-r<sup>3</sup>)</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty / i<sup>2</sup></span>
                  ) : selectedComp.type === 'Solid Cone' ? (
-                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">3 m r<sup>2</sup></div><div>10</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty × Ratio<sup>2</sup></span>
+                   <span>I<sub>z</sub> = <span className="text-lg">(</span><div className="inline-block text-center align-middle"><div className="border-b border-current">3 m r<sup>2</sup></div><div>10</div></div> + mr<sup>2</sup><span className="text-lg">)</span> × Qty / i<sup>2</sup></span>
                  ) : (
                    <span className="text-slate-400 text-sm">Formula unavailable for this shape</span>
                  )}

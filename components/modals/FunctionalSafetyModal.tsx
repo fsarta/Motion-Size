@@ -2,6 +2,11 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { ShieldAlert, ShieldCheck, AlertTriangle, Lock } from 'lucide-react';
 import { TreeNode } from '../../types';
 import { calculateFunctionalSafetyLimits } from '../../utils/physics';
+import { evaluateAxisMotionProfile } from '../../utils/motionSimulation';
+import { useProjectStore } from '../../store/useProjectStore';
+import { useI18n } from '../../i18n/I18nContext';
+import { useUnitSystem } from '../../utils/unitSystem';
+import { getDefaultUnitForSystem, toDisplay } from '../../utils/unitConversion';
 import { ModalShell } from '../ui/ModalShell';
 
 interface FunctionalSafetyModalProps {
@@ -15,23 +20,54 @@ export const FunctionalSafetyModal: React.FC<FunctionalSafetyModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
+  const lenUnit = getDefaultUnitForSystem('length', unitSystem);
+  const fmtL = (mm: number) => Number(toDisplay(mm, 'length', lenUnit)).toFixed(unitSystem === 'imperial' ? 2 : 1);
+  const { data, camTables } = useProjectStore();
   const p = selectedAxis?.parameters || {};
+  const evalResult = useMemo(() => {
+    if (!selectedAxis) return null;
+    return evaluateAxisMotionProfile(selectedAxis, data, camTables);
+  }, [selectedAxis, data, camTables]);
+
   const [operatingSpeed, setOperatingSpeed] = useState<number>(800.0);
   const [movingMass, setMovingMass] = useState<number>(Number(p.massLoad ?? p.loadMass ?? 45.0));
   const [emergencyDecel, setEmergencyDecel] = useState<number>(6000.0);
   const [frictionForce, setFrictionForce] = useState<number>(65.0);
   const [brakeHoldingTorque, setBrakeHoldingTorque] = useState<number>(Number(p.brakeTorque ?? 18.0));
-  const [brakeDropTime, setBrakeDropTime] = useState<number>(40.0);
+  const [brakeDropTime, setBrakeDropTime] = useState<number>(Number(p.brakeEngagementTime ?? 40.0));
   const [slsLimit, setSlsLimit] = useState<number>(250.0);
 
   useEffect(() => {
     if (isOpen) {
-      setMovingMass(Number(p.massLoad ?? p.loadMass ?? 45.0));
+      if (evalResult) {
+        const dyn = evalResult.dynamics;
+        const isLinear = p.axisUsage === 'Linear';
+        const feedMm = dyn.linearFeedPerRevMm > 0 ? dyn.linearFeedPerRevMm : 10;
+        const peakLoadRpm = evalResult.metrics.peakSpeed / Math.max(0.001, dyn.gearboxRatio);
+        if (isLinear) {
+          setOperatingSpeed(Number(Math.max(1, (peakLoadRpm / 60) * feedMm).toFixed(1)));
+        }
+        setMovingMass(Number(Number(dyn.totalMovingMassKg || p.massLoad || p.loadMass || 45.0).toFixed(2)));
+        setFrictionForce(Number(Math.max(0, dyn.frictionForceN || 65.0).toFixed(1)));
+      } else {
+        setMovingMass(Number(p.massLoad ?? p.loadMass ?? 45.0));
+      }
       setBrakeHoldingTorque(Number(p.brakeTorque ?? 18.0));
+      setBrakeDropTime(Number(p.brakeEngagementTime ?? 40.0));
     }
-  }, [isOpen, p.massLoad, p.loadMass, p.brakeTorque]);
+  }, [isOpen, evalResult, p.massLoad, p.loadMass, p.axisUsage, p.brakeTorque, p.brakeEngagementTime]);
 
   const safety = useMemo(() => {
+    const dyn = evalResult?.dynamics;
+    const inclineAngleDeg = Number(p.inclineAngle || 0);
+    const feedM = ((dyn?.linearFeedPerRevMm && dyn.linearFeedPerRevMm > 0 ? dyn.linearFeedPerRevMm : Number(p.feedConstant || 10)) / 1000);
+    const ratio = Math.max(0.001, dyn?.gearboxRatio || 1);
+    const effectiveRadiusM = Math.max(1e-4, feedM / (2 * Math.PI * ratio));
+    const rotaryEquivalentMassKg = dyn
+      ? Math.max(0, dyn.motorAndGearboxInertiaKgM2 / (effectiveRadiusM * effectiveRadiusM))
+      : 0;
     return calculateFunctionalSafetyLimits(
       operatingSpeed,
       movingMass,
@@ -39,9 +75,15 @@ export const FunctionalSafetyModal: React.FC<FunctionalSafetyModalProps> = ({
       frictionForce,
       brakeHoldingTorque,
       brakeDropTime,
-      slsLimit
+      slsLimit,
+      inclineAngleDeg,
+      rotaryEquivalentMassKg,
+      effectiveRadiusM
     );
   }, [
+    evalResult,
+    p.inclineAngle,
+    p.feedConstant,
     operatingSpeed,
     movingMass,
     emergencyDecel,
@@ -58,7 +100,7 @@ export const FunctionalSafetyModal: React.FC<FunctionalSafetyModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Functional Safety & Safe Motion Validation (ISO 13849-1 / IEC 62061)"
+      title={t('safety.title')}
       subtitle={`Axis: ${selectedAxis?.label || 'Axis_1'} • STO Coasting, SS1 Controlled Stop, SLS Speed Limit & Brake Energy`}
       icon={<ShieldAlert size={18} />}
       iconBgClass="bg-rose-600 text-white"
@@ -94,7 +136,7 @@ export const FunctionalSafetyModal: React.FC<FunctionalSafetyModalProps> = ({
             STO Unpowered Coasting
           </span>
           <div className="text-2xl font-mono font-bold text-rose-950 dark:text-rose-100 mt-1">
-            {safety.stoCoastingDistanceMm} <span className="text-xs font-normal">mm</span>
+            {fmtL(safety.stoCoastingDistanceMm)} <span className="text-xs font-normal">{lenUnit}</span>
           </div>
           <div className="text-[10px] text-rose-700 dark:text-rose-400 mt-0.5">
             Stop time: {safety.stoCoastingTimeSec} s (Friction only)
@@ -106,7 +148,7 @@ export const FunctionalSafetyModal: React.FC<FunctionalSafetyModalProps> = ({
             SS1 Active Controlled Stop
           </span>
           <div className="text-2xl font-mono font-bold text-emerald-950 dark:text-emerald-100 mt-1">
-            {safety.ss1StoppingDistanceMm} <span className="text-xs font-normal">mm</span>
+            {fmtL(safety.ss1StoppingDistanceMm)} <span className="text-xs font-normal">{lenUnit}</span>
           </div>
           <div className="text-[10px] text-emerald-700 dark:text-emerald-400 mt-0.5">
             Ramp time: {safety.ss1StoppingTimeSec} s
@@ -118,7 +160,7 @@ export const FunctionalSafetyModal: React.FC<FunctionalSafetyModalProps> = ({
             Brake Delay Coasting
           </span>
           <div className="text-2xl font-mono font-bold text-sky-950 dark:text-sky-100 mt-1">
-            {safety.brakeDropDelayTravelMm} <span className="text-xs font-normal">mm</span>
+            {fmtL(safety.brakeDropDelayTravelMm)} <span className="text-xs font-normal">{lenUnit}</span>
           </div>
           <div className="text-[10px] text-sky-700 dark:text-sky-400 mt-0.5">
             During {brakeDropTime} ms engage delay

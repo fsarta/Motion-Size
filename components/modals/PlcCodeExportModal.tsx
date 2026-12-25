@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Code, Copy, Check, Download, Terminal } from 'lucide-react';
 import { TreeNode } from '../../types';
 import { generatePlcMotionCode, PlcTargetSystem } from '../../utils/plcExport';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 
 interface PlcCodeExportModalProps {
@@ -15,6 +16,7 @@ export const PlcCodeExportModal: React.FC<PlcCodeExportModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
   const [target, setTarget] = useState<PlcTargetSystem>('siemens');
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -59,7 +61,7 @@ export const PlcCodeExportModal: React.FC<PlcCodeExportModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Direct PLC Motion Code & Configuration Exporter"
+      title={t('plc.title')}
       subtitle={`Axis: ${selectedAxis?.label || 'Axis_1'} • Siemens, Beckhoff, Rockwell & PLCopen Code`}
       icon={<Code size={18} />}
       iconBgClass="bg-indigo-600 text-white"

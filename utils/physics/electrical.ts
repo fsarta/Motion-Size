@@ -1,4 +1,28 @@
 /**
+ * Resolves the effective DC bus voltage for an axis using drive spec, axis overrides,
+ * parent Power Group parameters, and mains AC supply voltage fallback (V_ac * 1.35).
+ */
+export function resolveAxisBusVoltage(
+  axisParams?: Record<string, unknown>,
+  groupParams?: Record<string, unknown>
+): number {
+  const candidates = [
+    axisParams?.driveNominalBusVoltage,
+    axisParams?.nominalBusVoltage,
+    axisParams?.busVoltage,
+    groupParams?.nominalBusVoltage,
+    groupParams?.busVoltage
+  ];
+  for (const c of candidates) {
+    const v = Number(c);
+    if (Number.isFinite(v) && v >= 48) return v;
+  }
+  const ac = Number(axisParams?.driveSupplyVoltage || axisParams?.supplyVoltage || groupParams?.supplyVoltage);
+  if (Number.isFinite(ac) && ac >= 48) return Math.round(ac * 1.35);
+  return 540;
+}
+
+/**
  * Regenerative braking energy and Braking Resistor sizing for a motion profile.
  */
 export function calculateRegenEnergyAndResistor(
@@ -6,7 +30,9 @@ export function calculateRegenEnergyAndResistor(
   speedsRpm: number[],
   dtSec: number,
   cycleTimeSec: number = 10,
-  busVoltageV: number = 560
+  busVoltageV: number = 560,
+  regenEfficiency: number = 0.85,
+  installedBusCapacitanceUf: number = 0
 ): {
   totalRegenEnergyJoules: number;
   peakRegenPowerWatts: number;
@@ -18,45 +44,57 @@ export function calculateRegenEnergyAndResistor(
   pulseThermalUtilizationPercent: number;
   isPulseThermalSafe: boolean;
 } {
+  const safeDt = Math.max(1e-6, dtSec || 0);
+  const nLen = Math.min(torquesNm.length, speedsRpm.length);
+  const eff = Math.max(0.1, Math.min(1.0, regenEfficiency));
+
+  // Braking chopper turns on typically at 1.25x nominal bus voltage (safe headroom above +10% high-line 400 VAC)
+  const chopperVoltage = busVoltageV * 1.25;
+  const busCapStorageJ = Math.max(
+    0,
+    0.5 * (Math.max(0, installedBusCapacitanceUf) * 1e-6) * Math.max(0, chopperVoltage * chopperVoltage - busVoltageV * busVoltageV)
+  );
+
   let totalRegenJoules = 0;
   let peakRegenWatts = 0;
   let currentPulseJ = 0;
   let peakPulseEnergyJoules = 0;
 
-  for (let i = 0; i < torquesNm.length; i++) {
-    const t = torquesNm[i];
-    const n = speedsRpm[i];
-    const omega = (n * 2 * Math.PI) / 60;
-    const power = t * omega; // Watts (mechanical)
+  // Evaluate across 2 consecutive cycles so braking pulses straddling the cycle boundary stay intact
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < nLen; i++) {
+      const t = torquesNm[i];
+      const n = speedsRpm[i];
+      const omega = (n * 2 * Math.PI) / 60;
+      const mechPower = t * omega;
 
-    // Negative power means motor is regenerating (acting as generator)
-    if (power < 0) {
-      const regenWatts = Math.abs(power);
-      const stepJ = regenWatts * dtSec;
-      totalRegenJoules += stepJ;
-      currentPulseJ += stepJ;
-      if (currentPulseJ > peakPulseEnergyJoules) {
-        peakPulseEnergyJoules = currentPulseJ;
+      if (mechPower < 0) {
+        const regenWatts = Math.abs(mechPower) * eff;
+        const stepJ = regenWatts * safeDt;
+        if (pass === 0) {
+          totalRegenJoules += stepJ;
+          if (regenWatts > peakRegenWatts) peakRegenWatts = regenWatts;
+        }
+        currentPulseJ += stepJ;
+        const surplusPulseJ = Math.max(0, currentPulseJ - busCapStorageJ);
+        if (surplusPulseJ > peakPulseEnergyJoules) {
+          peakPulseEnergyJoules = surplusPulseJ;
+        }
+      } else {
+        currentPulseJ = 0;
       }
-      if (regenWatts > peakRegenWatts) {
-        peakRegenWatts = regenWatts;
-      }
-    } else {
-      currentPulseJ = 0;
     }
   }
 
-  const effectiveCycle = Math.max(cycleTimeSec, torquesNm.length * dtSec, 0.1);
+  const effectiveCycle = Math.max(cycleTimeSec, nLen * safeDt, 0.1);
   const continuousRegenWatts = totalRegenJoules / effectiveCycle;
 
-  // Braking chopper turns on typically at 1.15x nominal bus voltage
-  const chopperVoltage = busVoltageV * 1.15;
-  const recommendedOhm = peakRegenWatts > 10 ? Math.max(10, Math.round((chopperVoltage * chopperVoltage) / (peakRegenWatts * 1.2))) : 50;
-  // Standard industrial wirewound braking resistor sizing: ≥ 1.25x continuous power, min 200 W frame
+  const recommendedOhm = peakRegenWatts > 10
+    ? Math.max(1, Math.round((chopperVoltage * chopperVoltage) / (peakRegenWatts * 1.2)))
+    : 50;
   const recommendedResistorPowerW = peakRegenWatts > 10
     ? Math.max(200, Math.ceil((continuousRegenWatts * 1.25) / 50) * 50)
     : 200;
-  // Short-time single-pulse overload energy rating (typically 10x continuous power for 1 s equivalent)
   const resistorPulseCapacityJoules = recommendedResistorPowerW * 10;
   const pulseThermalUtilizationPercent = parseFloat(
     ((peakPulseEnergyJoules / Math.max(1, resistorPulseCapacityJoules)) * 100).toFixed(1)
@@ -83,6 +121,7 @@ export interface CableSizingResult {
   conductorResistanceOhm: number;
   voltageDropV: number;
   voltageDropPercent: number;
+  peakVoltageDropPercent: number;
   capacitiveLeakageCurrentA: number;
   copperHeatLossWatts: number;
   isCompliant: boolean;
@@ -91,38 +130,35 @@ export interface CableSizingResult {
 
 /**
  * Calculates industrial motor power cable sizing, AC resistance, inductive reactance,
- * voltage drop (IEC 60204-1 / IEC 60364-5-52), and high-frequency PWM capacitive leakage.
+ * voltage drop (IEC 60204-1 / IEC 60364-5-52), and 3-phase PWM common-mode capacitive earth leakage.
  */
 export function calculateMotorCableSizing(
   ratedCurrentA: number = 8.5,
-  _peakCurrentA: number = 22.0,
+  peakCurrentA: number = 22.0,
   cableLengthM: number = 15.0,
   supplyVoltageV: number = 400.0,
   pwmFrequencyKhz: number = 8.0,
   ambientTempC: number = 40.0,
   cableType: 'PVC' | 'PUR_FLEX' = 'PUR_FLEX'
 ): CableSizingResult {
-  // Standard metric conductor cross-sections (mm²)
   const standardSections = [1.5, 2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 35.0];
-  // Base current carrying capacity in free air / cable track at 30°C (Amps)
   const baseAmpacities = [17.5, 24.0, 32.0, 41.0, 57.0, 76.0, 101.0, 125.0];
 
   const safeVoltage = Math.max(50, supplyVoltageV || 400);
   const safeCurrent = Math.max(0, ratedCurrentA);
+  const safePeak = Math.max(safeCurrent, peakCurrentA || safeCurrent);
   const safeLength = Math.max(0.5, cableLengthM);
   const isAmbientOverLimit = ambientTempC >= 70;
 
-  // Thermal derating factor for ambient temperature (guard >= 70°C to prevent NaN)
+  // Thermal derating factor without unsafe 0.3 floor
   const tempDerating = isAmbientOverLimit
     ? 0
     : ambientTempC > 30
       ? Math.sqrt((70 - ambientTempC) / (70 - 30))
       : 1.0;
-  // Cable carrier chain continuous flex derating
   const flexDerating = cableType === 'PUR_FLEX' ? 0.85 : 0.95;
-  const netDerating = isAmbientOverLimit ? 0 : Math.max(tempDerating * flexDerating, 0.3);
+  const netDerating = isAmbientOverLimit ? 0 : tempDerating * flexDerating;
 
-  // Find minimum conductor section satisfying continuous thermal limit
   let selectedIdx = standardSections.length - 1;
   let ampacitySatisfied = false;
   if (!isAmbientOverLimit) {
@@ -136,7 +172,6 @@ export function calculateMotorCableSizing(
     }
   }
 
-  // Check voltage drop constraint (must be <= 3.0% under continuous rated current)
   const cosPhi = 0.82;
   const sinPhi = Math.sqrt(1 - cosPhi * cosPhi);
   const copperResistivity = 0.0178; // ohm * mm² / m at 20°C
@@ -147,26 +182,29 @@ export function calculateMotorCableSizing(
   let rCable = 0;
   let deltaU = 0;
   let deltaUPercent = 0;
+  let peakDropPercent = 0;
 
   for (let i = selectedIdx; i < standardSections.length; i++) {
     sectionMm2 = standardSections[i];
+    // Single-conductor phase resistance
     rCable = (copperResistivity * tempCorrection * safeLength) / sectionMm2;
-    const xCable = 0.08e-3 * safeLength; // Reactance ~ 0.08 mOhm/m
-    // Three-phase voltage drop: Delta U = sqrt(3) * I * (R*cosPhi + X*sinPhi)
+    const xCable = 0.08e-3 * safeLength;
     deltaU = Math.sqrt(3) * safeCurrent * (rCable * cosPhi + xCable * sinPhi);
     deltaUPercent = (deltaU / safeVoltage) * 100;
+    const deltaUPeak = Math.sqrt(3) * safePeak * (rCable * cosPhi + xCable * sinPhi);
+    peakDropPercent = (deltaUPeak / safeVoltage) * 100;
 
     if (deltaUPercent <= 3.0) {
       break;
     }
   }
 
-  // Capacitive charging current from PWM switching: I_cap = 2 * pi * f_pwm * C_cable * U / sqrt(3)
-  const cableCapacitancePerM = 150e-12; // ~150 pF/m for shielded 4-core servo cable
+  // 3-phase PWM common-mode earth leakage (3 conductors in parallel to shield)
+  const cableCapacitancePerM = 150e-12;
   const totalCapacitance = cableCapacitancePerM * safeLength;
-  const capCurrent = 2 * Math.PI * (pwmFrequencyKhz * 1000) * totalCapacitance * (safeVoltage / Math.sqrt(3));
+  const capCurrent = 3 * 2 * Math.PI * (pwmFrequencyKhz * 1000) * totalCapacitance * (safeVoltage / Math.sqrt(3));
 
-  // Conductor copper losses (3 phases): P_cu = 3 * I² * R
+  // Conductor copper losses (3 phases): P_cu = 3 * I² * R_phase
   const copperHeatLossWatts = 3 * Math.pow(safeCurrent, 2) * rCable;
 
   const isCompliant = !isAmbientOverLimit && ampacitySatisfied && deltaUPercent <= 3.0;
@@ -177,6 +215,8 @@ export function calculateMotorCableSizing(
     statusText = `AMPACITY OVERLOAD: ${safeCurrent.toFixed(1)} A exceeds max 35 mm² derated capacity (${(baseAmpacities[baseAmpacities.length - 1] * netDerating).toFixed(1)} A). Use parallel cables or >35 mm².`;
   } else if (deltaUPercent > 3.0) {
     statusText = `Attention: Voltage drop (${deltaUPercent.toFixed(2)}%) exceeds 3.0% threshold. Larger conductor recommended.`;
+  } else if (peakDropPercent > 8.0) {
+    statusText = `Conductor ${sectionMm2} mm² RMS compliant (ΔU = ${deltaUPercent.toFixed(2)}%), but peak transient drop is ${peakDropPercent.toFixed(1)}% (>8%).`;
   }
 
   return {
@@ -186,6 +226,7 @@ export function calculateMotorCableSizing(
     conductorResistanceOhm: parseFloat(rCable.toFixed(3)),
     voltageDropV: parseFloat(deltaU.toFixed(2)),
     voltageDropPercent: parseFloat(deltaUPercent.toFixed(2)),
+    peakVoltageDropPercent: parseFloat(peakDropPercent.toFixed(2)),
     capacitiveLeakageCurrentA: parseFloat(capCurrent.toFixed(2)),
     copperHeatLossWatts: parseFloat(copperHeatLossWatts.toFixed(1)),
     isCompliant,
@@ -219,11 +260,16 @@ export interface SharedDcBusResult {
 }
 
 /**
- * Computes multi-axis aggregate DC bus power balance, energy shared directly between
- * motoring and regenerating axes, capacitor module sizing, and annual Green Motion savings.
+ * Computes multi-axis aggregate DC bus power balance over 2 cyclic passes so
+ * boundary-straddling braking pulses are captured accurately.
  */
 export function calculateSharedDcBusEnergy(
-  axisPowerCurves: Array<{ axisName: string; timePoints: number[]; powerWatts: number[] }>,
+  axisPowerCurves: Array<{
+    axisName: string;
+    timePoints: number[];
+    powerWatts: number[];
+    phaseOffsetSec?: number;
+  }>,
   cycleTimeSec: number = 5.0,
   nominalBusVoltageV: number = 540.0,
   chopperBrakingVoltageV: number = 680.0,
@@ -236,27 +282,39 @@ export function calculateSharedDcBusEnergy(
   const steps = Math.max(10, Math.round(safeCycle / dt));
   const actualDt = safeCycle / steps;
 
-  // Interpolate axis power at cycle time t using actual timePoints if available
-  const sampleAxisPowerAtTime = (axis: { timePoints: number[]; powerWatts: number[] }, t: number): number => {
+  const sampleAxisPowerAtTime = (
+    axis: { timePoints: number[]; powerWatts: number[]; phaseOffsetSec?: number },
+    t: number
+  ): number => {
     const pw = axis.powerWatts;
     if (!pw || pw.length === 0) return 0;
     const tp = axis.timePoints;
+    const shift = Number.isFinite(axis.phaseOffsetSec) ? (axis.phaseOffsetSec as number) : 0;
+    const tMod = (((t - shift) % safeCycle) + safeCycle) % safeCycle;
     if (!tp || tp.length !== pw.length || tp.length < 2) {
-      const idx = Math.min(Math.floor((t / safeCycle) * pw.length), pw.length - 1);
+      const idx = Math.min(Math.floor((tMod / safeCycle) * pw.length), pw.length - 1);
       return pw[Math.max(0, idx)] || 0;
     }
     const axisSpan = tp[tp.length - 1] - tp[0];
     if (axisSpan <= 0) return pw[0] || 0;
-    const tQuery = tp[0] + (t % axisSpan);
-    for (let i = 0; i < tp.length - 1; i++) {
-      if (tQuery >= tp[i] && tQuery <= tp[i + 1]) {
-        const span = tp[i + 1] - tp[i];
-        const alpha = span > 0 ? (tQuery - tp[i]) / span : 0;
-        return pw[i] + alpha * (pw[i + 1] - pw[i]);
-      }
+    if (tMod > axisSpan + actualDt * 0.5) return 0;
+    if (tMod >= axisSpan) return pw[pw.length - 1] || 0;
+    const tQuery = tp[0] + tMod;
+    let lo = 0;
+    let hi = tp.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (tp[mid] <= tQuery) lo = mid;
+      else hi = mid;
     }
-    return pw[pw.length - 1] || 0;
+    const seg = tp[hi] - tp[lo];
+    const alpha = seg > 1e-9 ? (tQuery - tp[lo]) / seg : 0;
+    return pw[lo] + alpha * (pw[hi] - pw[lo]);
   };
+
+  const invalidChopperWindow = chopperBrakingVoltageV <= nominalBusVoltageV;
+  const deltaV2 = Math.max(0, chopperBrakingVoltageV * chopperBrakingVoltageV - nominalBusVoltageV * nominalBusVoltageV);
+  const busCapStorageJ = 0.5 * (Math.max(0, installedBusCapacitanceUf) * 1e-6) * deltaV2;
 
   const timeSeries: Array<{
     timeSec: number;
@@ -270,72 +328,84 @@ export function calculateSharedDcBusEnergy(
   let netEnergyJoules = 0;
   let peakMotoringW = 0;
   let peakBrakingW = 0;
-  // Track maximum continuous net braking energy excursion E_C(t) for accurate capacitor sizing
-  let capEnergyAccumJ = 0;
-  let maxCapExcursionJ = 0;
+  let idealCapAccumJ = 0;
+  let maxIdealCapExcursionJ = 0;
+  let realCapAccumJ = 0;
+  let resistorPulseAccumJ = 0;
+  let peakPulseEnergyJoules = 0;
 
-  for (let s = 0; s <= steps; s++) {
-    const t = s * actualDt;
-    let stepMotoringW = 0;
-    let stepBrakingW = 0;
+  // Simulate 2 cycles: pass 0 warms cyclic capacitor state; pass 1 records steady-state cycle metrics
+  for (let pass = 0; pass < 2; pass++) {
+    for (let s = 0; s <= steps; s++) {
+      const t = s * actualDt;
+      let stepMotoringW = 0;
+      let stepBrakingW = 0;
 
-    for (const axis of axisPowerCurves) {
-      const p = sampleAxisPowerAtTime(axis, t);
-      if (p > 0) stepMotoringW += p;
-      else stepBrakingW += Math.abs(p);
-    }
-
-    // Net power on DC bus (positive = net draw from grid, negative = surplus braking)
-    const netPowerW = stepMotoringW - stepBrakingW;
-
-    if (s < steps) {
-      totalMotoringJoules += stepMotoringW * actualDt;
-      totalBrakingJoules += stepBrakingW * actualDt;
-      netEnergyJoules += Math.max(netPowerW, 0) * actualDt;
-
-      // Integrate net surplus braking energy into DC bus capacitor bank
-      if (netPowerW < 0) {
-        capEnergyAccumJ += Math.abs(netPowerW) * actualDt;
-        maxCapExcursionJ = Math.max(maxCapExcursionJ, capEnergyAccumJ);
-      } else {
-        capEnergyAccumJ = Math.max(0, capEnergyAccumJ - netPowerW * actualDt);
+      for (const axis of axisPowerCurves) {
+        const p = sampleAxisPowerAtTime(axis, t);
+        if (p > 0) stepMotoringW += p;
+        else stepBrakingW += Math.abs(p);
       }
-    }
 
-    peakMotoringW = Math.max(peakMotoringW, stepMotoringW);
-    peakBrakingW = Math.max(peakBrakingW, stepBrakingW);
+      const netPowerW = stepMotoringW - stepBrakingW;
 
-    if (s % 2 === 0 || s === steps) {
-      timeSeries.push({
-        timeSec: parseFloat(t.toFixed(2)),
-        motoringPowerKw: parseFloat((stepMotoringW / 1000).toFixed(2)),
-        regenerativePowerKw: parseFloat((stepBrakingW / 1000).toFixed(2)),
-        netBusPowerKw: parseFloat((netPowerW / 1000).toFixed(2))
-      });
+      if (s < steps) {
+        if (netPowerW < 0) {
+          const surplusJ = Math.abs(netPowerW) * actualDt;
+          idealCapAccumJ += surplusJ;
+          maxIdealCapExcursionJ = Math.max(maxIdealCapExcursionJ, pass === 1 ? idealCapAccumJ : 0);
+
+          const roomJ = Math.max(0, busCapStorageJ - realCapAccumJ);
+          const absorbedJ = Math.min(surplusJ, roomJ);
+          const spilledJ = surplusJ - absorbedJ;
+          realCapAccumJ += absorbedJ;
+          if (spilledJ > 0) {
+            resistorPulseAccumJ += spilledJ;
+            if (pass === 1) peakPulseEnergyJoules = Math.max(peakPulseEnergyJoules, resistorPulseAccumJ);
+          }
+        } else {
+          const drawJ = netPowerW * actualDt;
+          idealCapAccumJ = Math.max(0, idealCapAccumJ - drawJ);
+          realCapAccumJ = Math.max(0, realCapAccumJ - drawJ);
+          resistorPulseAccumJ = 0;
+        }
+
+        if (pass === 1) {
+          totalMotoringJoules += stepMotoringW * actualDt;
+          totalBrakingJoules += stepBrakingW * actualDt;
+          netEnergyJoules += Math.max(netPowerW, 0) * actualDt;
+        }
+      }
+
+      if (pass === 1) {
+        peakMotoringW = Math.max(peakMotoringW, stepMotoringW);
+        peakBrakingW = Math.max(peakBrakingW, stepBrakingW);
+        if (s % 2 === 0 || s === steps) {
+          timeSeries.push({
+            timeSec: parseFloat(t.toFixed(2)),
+            motoringPowerKw: parseFloat((stepMotoringW / 1000).toFixed(2)),
+            regenerativePowerKw: parseFloat((stepBrakingW / 1000).toFixed(2)),
+            netBusPowerKw: parseFloat((netPowerW / 1000).toFixed(2))
+          });
+        }
+      }
     }
   }
 
-  // Energy directly exchanged between braking and motoring axes
-  const independentConsumptionJoules = totalMotoringJoules;
-  const sharedConsumptionJoules = netEnergyJoules;
-  const sharedReusedJoules = Math.max(0, independentConsumptionJoules - sharedConsumptionJoules);
+  const sharedReusedJoules = Math.max(0, totalMotoringJoules - netEnergyJoules);
   const directExchangePercent = totalBrakingJoules > 0
     ? parseFloat(Math.min((sharedReusedJoules / totalBrakingJoules) * 100, 100).toFixed(1))
     : 0;
 
-  // External capacitance needed to absorb max single continuous surplus excursion without chopper trip:
-  // Delta E = 0.5 * C * (V_chopper² - V_bus²)
-  const deltaV2 = Math.pow(chopperBrakingVoltageV, 2) - Math.pow(nominalBusVoltageV, 2);
-  const busCapStorageJ = Math.max(
-    0,
-    0.5 * (Math.max(0, installedBusCapacitanceUf) * 1e-6) * Math.max(0, deltaV2)
-  );
-  const totalNeededFarads = deltaV2 > 0 ? (2 * maxCapExcursionJ) / deltaV2 : 0;
-  const externalNeededUf = Math.max(0, totalNeededFarads * 1e6 - Math.max(0, installedBusCapacitanceUf));
-  const requiredCapacitanceUf = parseFloat(externalNeededUf.toFixed(0));
+  let requiredCapacitanceUf: number;
+  if (invalidChopperWindow) {
+    requiredCapacitanceUf = maxIdealCapExcursionJ > 0 ? Infinity : 0;
+  } else {
+    const totalNeededFarads = (2 * maxIdealCapExcursionJ) / deltaV2;
+    const externalNeededUf = Math.max(0, totalNeededFarads * 1e6 - Math.max(0, installedBusCapacitanceUf));
+    requiredCapacitanceUf = parseFloat(externalNeededUf.toFixed(0));
+  }
 
-  // Braking resistor single-pulse thermal overload check (surplus excursion above DC cap absorption)
-  const peakPulseEnergyJoules = Math.max(0, maxCapExcursionJ - busCapStorageJ);
   const surplusBrakingJoules = Math.max(0, totalBrakingJoules - sharedReusedJoules);
   const continuousBrakingPowerW = Math.round(surplusBrakingJoules / safeCycle);
   const resistorNominalW = surplusBrakingJoules > 1
@@ -345,17 +415,18 @@ export function calculateSharedDcBusEnergy(
   const pulseThermalUtilizationPercent = parseFloat(
     ((peakPulseEnergyJoules / Math.max(1, resistorPulseCapacityJoules)) * 100).toFixed(1)
   );
-  const isPulseThermalSafe = peakPulseEnergyJoules <= resistorPulseCapacityJoules;
+  const isPulseThermalSafe = !invalidChopperWindow && peakPulseEnergyJoules <= resistorPulseCapacityJoules;
 
-  // Annual savings calculation
   const cyclesPerHour = 3600 / safeCycle;
-  const annualEnergySavedKwh = parseFloat(((sharedReusedJoules * cyclesPerHour * operatingHoursPerYear) / 3.6e6).toFixed(1));
-  const annualCostSavedEur = parseFloat((annualEnergySavedKwh * electricityCostPerKwh).toFixed(2));
-  const annualCo2AvoidedKg = parseFloat((annualEnergySavedKwh * 0.38).toFixed(1)); // 0.38 kg CO2/kWh EU grid average
+  const annualEnergySavedKwh = parseFloat(((sharedReusedJoules * cyclesPerHour * Math.max(0, operatingHoursPerYear)) / 3.6e6).toFixed(1));
+  const annualCostSavedEur = parseFloat((annualEnergySavedKwh * Math.max(0, electricityCostPerKwh)).toFixed(2));
+  const annualCo2AvoidedKg = parseFloat((annualEnergySavedKwh * 0.38).toFixed(1));
 
-  const summaryMessage = directExchangePercent > 0
-    ? `Shared DC Bus allows ${directExchangePercent}% of regeneration energy to be directly reused by motoring axes, saving ${annualEnergySavedKwh.toLocaleString()} kWh/year.`
-    : 'No temporal overlap between motoring and regenerating axes. External capacitor module or brake resistor recommended.';
+  const summaryMessage = invalidChopperWindow
+    ? 'Invalid DC bus voltage window: Chopper threshold must exceed nominal DC bus voltage.'
+    : directExchangePercent > 0
+      ? `Shared DC Bus allows ${directExchangePercent}% of regeneration energy to be directly reused by motoring axes, saving ${annualEnergySavedKwh.toLocaleString()} kWh/year.`
+      : 'No temporal overlap between motoring and regenerating axes. External capacitor module or brake resistor recommended.';
 
   return {
     totalMotoringEnergyKj: parseFloat((totalMotoringJoules / 1000).toFixed(1)),
@@ -382,7 +453,7 @@ export interface PwmAndCableEffectsResult {
   pwmFrequencyKhz: number;
   pwmDeratingFactor: number;
   effectiveContinuousCurrentA: number;
-  cableResistanceOhm: number;
+  cableResistanceOhm: number; // Single-conductor phase resistance (R_phase)
   voltageDropV: number;
   voltageDropPercent: number;
   reflectionPeakVoltageV: number;
@@ -391,43 +462,54 @@ export interface PwmAndCableEffectsResult {
   isPeakVoltageSafe: boolean;
 }
 
+/**
+ * Computes PWM inverter derating and motor cable voltage drop/reflection.
+ * Standardizes cableResistanceOhm as SINGLE-CONDUCTOR phase resistance (R_phase)
+ * so callers (e.g. calculateVoltageSpeedEnvelope) compute R_ph-ph = R_motor + 2 * R_phase.
+ */
 export function calculatePwmAndCableEffects(
   ratedDriveCurrentA: number = 10.0,
   pwmFrequencyKhz: number = 8.0,
   cableLengthM: number = 25.0,
   cableCrossSectionMm2: number = 2.5,
-  nominalBusVoltageV: number = 540.0
+  nominalBusVoltageV: number = 540.0,
+  actualLoadCurrentA?: number,
+  ambientTempC: number = 40.0
 ): PwmAndCableEffectsResult {
-  // 1. Continuous smooth PWM Inverter derating curve (4kHz=100%, 8kHz=85%, 12kHz=72%, 16kHz=60%)
   let pwmDeratingFactor = 1.0;
   if (pwmFrequencyKhz > 4) {
     if (pwmFrequencyKhz <= 8) {
-      pwmDeratingFactor = 1.0 - 0.0375 * (pwmFrequencyKhz - 4); // 8kHz -> 0.85
+      pwmDeratingFactor = 1.0 - 0.0375 * (pwmFrequencyKhz - 4);
     } else if (pwmFrequencyKhz <= 12) {
-      pwmDeratingFactor = 0.85 - 0.0325 * (pwmFrequencyKhz - 8); // 12kHz -> 0.72
+      pwmDeratingFactor = 0.85 - 0.0325 * (pwmFrequencyKhz - 8);
     } else {
-      pwmDeratingFactor = Math.max(0.45, 0.72 - 0.03 * (pwmFrequencyKhz - 12)); // 16kHz -> 0.60
+      pwmDeratingFactor = Math.max(0.45, 0.72 - 0.03 * (pwmFrequencyKhz - 12));
     }
   }
-  const effectiveContinuousCurrentA = parseFloat((ratedDriveCurrentA * pwmDeratingFactor).toFixed(2));
+  const effectiveContinuousCurrentA = parseFloat((Math.max(0, ratedDriveCurrentA) * pwmDeratingFactor).toFixed(2));
 
-  // 2. Cable loop resistance: Copper rho ≈ 0.0178 Ohm*mm2/m
+  // Single-conductor phase resistance with temperature correction (20°C base + 20°C rise)
   const copperResistivity = 0.0178;
+  const operatingTempC = Math.min(70, Math.max(20, ambientTempC + 20));
+  const tempCorrection = 1 + 0.00393 * (operatingTempC - 20);
   const safeLength = Math.max(0.5, cableLengthM);
-  const cableResistanceOhm = parseFloat(((2 * safeLength * copperResistivity) / Math.max(0.5, cableCrossSectionMm2)).toFixed(3));
+  const safeSection = Math.max(0.5, cableCrossSectionMm2);
+  const cableResistanceOhm = parseFloat(((safeLength * copperResistivity * tempCorrection) / safeSection).toFixed(3));
 
-  // 3. Voltage drop along the 3-phase line relative to actual AC line voltage (V_dc / 1.35)
+  // Voltage drop using actual load current when available (raising PWM must not lower reported drop)
+  const dropCurrentA = Math.max(0, actualLoadCurrentA !== undefined ? actualLoadCurrentA : effectiveContinuousCurrentA);
+  const cosPhi = 0.85;
+  const sinPhi = Math.sqrt(1 - cosPhi * cosPhi);
+  const xPhase = 0.08e-3 * safeLength;
   const lineVoltageV = Math.max(100, nominalBusVoltageV / 1.35);
-  const voltageDropV = parseFloat((Math.sqrt(3) * effectiveContinuousCurrentA * (cableResistanceOhm / 2)).toFixed(2));
+  const voltageDropV = parseFloat((Math.sqrt(3) * dropCurrentA * (cableResistanceOhm * cosPhi + xPhase * sinPhi)).toFixed(2));
   const voltageDropPercent = parseFloat(((voltageDropV / lineVoltageV) * 100).toFixed(2));
-  const isVoltageDropAcceptable = voltageDropPercent <= 3.0; // IEC 60364-5-52 3% limit
+  const isVoltageDropAcceptable = voltageDropPercent <= 3.0;
 
-  // 4. Transmission line wave reflection: U_peak at motor terminals
   const reflectionFactor = safeLength <= 5 ? 1.15 : safeLength <= 15 ? 1.45 : safeLength <= 30 ? 1.80 : 1.95;
   const reflectionPeakVoltageV = parseFloat((nominalBusVoltageV * reflectionFactor).toFixed(0));
-  const isPeakVoltageSafe = reflectionPeakVoltageV <= 1100; // Standard Class F motor insulation limit
+  const isPeakVoltageSafe = reflectionPeakVoltageV <= 1100;
 
-  // 5. Output filter recommendation per IEC 60034-18-41
   let filterRecommendation = 'Standard: Direct connection (no filter required).';
   if (safeLength > 50) {
     filterRecommendation = 'Mandatory: Sinusoidal output filter (sine filter) to prevent motor insulation breakdown and eliminate capacitive earth leakage currents.';
@@ -465,8 +547,8 @@ export interface VoltageSpeedEnvelopeResult {
 }
 
 /**
- * Computes true PMSM voltage-limited torque-speed envelope from Back-EMF (Ke),
- * phase impedance (R, L), pole pairs (p), and available DC bus voltage.
+ * Computes exact SPMSM (I_d = 0) voltage-limited torque-speed envelope by solving
+ * (E + sqrt(3) * R * I)^2 + (sqrt(3) * X * I)^2 = V_avail^2 directly.
  */
 export function calculateVoltageSpeedEnvelope(
   motor: {
@@ -484,26 +566,29 @@ export function calculateVoltageSpeedEnvelope(
   busVoltageV: number = 540,
   reqPeakSpeedRpm: number = 0,
   reqPeakTorqueNm: number = 0,
-  cableResistanceOhm: number = 0,
+  cableResistanceOhm: number = 0, // Single-conductor phase resistance R_phase
   lowLineFactor: number = 0.9
 ): VoltageSpeedEnvelopeResult {
   const availableLineVoltageV = Math.max(50, (busVoltageV * lowLineFactor * 0.95) / Math.SQRT2);
-  const kt = Math.max(0.1, motor.torqueConstant || (motor.ratedTorque / Math.max(0.5, motor.ratedCurrent)));
-  const kePerKrpm = Math.max(5, motor.voltageConstant || (kt * 60.4));
+  const kt = Math.max(0.1, motor.torqueConstant || motor.ratedTorque / Math.max(0.5, motor.ratedCurrent));
+  const kePerKrpm = Math.max(5, motor.voltageConstant || kt * 60.4);
+  // Standardize: total R_ph-ph = R_motor_ph-ph + 2 * R_cable_phase
   const rPhPh = Math.max(0.05, motor.windingResistance || 1.2) + 2 * Math.max(0, cableResistanceOhm);
   const rPhase = rPhPh / 2;
   const lPhaseH = (Math.max(0.5, motor.windingInductance || 8.0) / 2) * 1e-3;
   const polePairs = Math.max(1, motor.polePairs || 4);
+  const iPeakMotor = motor.peakTorque / kt;
 
   const maxSpeed = Math.max(motor.peakSpeed, reqPeakSpeedRpm, 1000);
-  const numSteps = 32;
+  const numSteps = 64;
   const curve: VoltageSpeedEnvelopePoint[] = [];
 
   const maxTorqueAtSpeed = (spdRpm: number): { maxT: number; reqV: number } => {
-    const eBackEmf = kePerKrpm * (spdRpm / 1000);
-    const omegaElec = (spdRpm * 2 * Math.PI / 60) * polePairs;
+    const safeSpd = Math.abs(spdRpm);
+    const eBackEmf = kePerKrpm * (safeSpd / 1000);
+    const omegaElec = ((safeSpd * 2 * Math.PI) / 60) * polePairs;
     const xPhase = omegaElec * lPhaseH;
-    const iPeakMotor = motor.peakTorque / kt;
+
     const reqVAtPeak = Math.sqrt(
       Math.pow(eBackEmf + Math.sqrt(3) * iPeakMotor * rPhase, 2) +
       Math.pow(Math.sqrt(3) * iPeakMotor * xPhase, 2)
@@ -512,22 +597,44 @@ export function calculateVoltageSpeedEnvelope(
     if (reqVAtPeak <= availableLineVoltageV) {
       return { maxT: motor.peakTorque, reqV: reqVAtPeak };
     }
-    const zPhase = Math.sqrt(rPhase * rPhase + xPhase * xPhase);
-    const vMargin = Math.max(0, availableLineVoltageV - eBackEmf * 0.96);
-    const iMaxAvail = Math.min(iPeakMotor, vMargin / (Math.sqrt(3) * Math.max(0.05, zPhase)));
+    if (eBackEmf >= availableLineVoltageV) {
+      return { maxT: 0, reqV: reqVAtPeak };
+    }
+
+    const zSq = rPhase * rPhase + xPhase * xPhase;
+    const disc = zSq * availableLineVoltageV * availableLineVoltageV - eBackEmf * eBackEmf * xPhase * xPhase;
+    if (disc <= 0 || zSq <= 1e-12) {
+      return { maxT: 0, reqV: reqVAtPeak };
+    }
+
+    const iMaxAvail = Math.min(
+      iPeakMotor,
+      Math.max(0, (-eBackEmf * rPhase + Math.sqrt(disc)) / (Math.sqrt(3) * zSq))
+    );
     const maxT = Math.max(0, Math.min(motor.peakTorque, iMaxAvail * kt));
     return { maxT, reqV: reqVAtPeak };
   };
 
+  let prevSpd = 0;
   let cornerSpeedRpm = motor.peakSpeed;
   let foundCorner = false;
+
   for (let i = 0; i <= numSteps; i++) {
     const spd = (maxSpeed / numSteps) * i;
     const { maxT, reqV } = maxTorqueAtSpeed(spd);
-    if (!foundCorner && maxT < motor.peakTorque * 0.98) {
-      cornerSpeedRpm = spd;
+    if (!foundCorner && maxT < motor.peakTorque - 1e-4) {
+      // Refine corner speed via bisection between prevSpd and spd
+      let lo = prevSpd;
+      let hi = spd;
+      for (let b = 0; b < 16; b++) {
+        const mid = 0.5 * (lo + hi);
+        if (maxTorqueAtSpeed(mid).maxT < motor.peakTorque - 1e-4) hi = mid;
+        else lo = mid;
+      }
+      cornerSpeedRpm = 0.5 * (lo + hi);
       foundCorner = true;
     }
+    prevSpd = spd;
     curve.push({
       speedRpm: Math.round(spd),
       maxTorqueNm: parseFloat(maxT.toFixed(2)),
@@ -536,9 +643,10 @@ export function calculateVoltageSpeedEnvelope(
   }
 
   const atReqPeak = maxTorqueAtSpeed(reqPeakSpeedRpm);
-  const isVoltageCompliant = reqPeakTorqueNm <= atReqPeak.maxT + 1e-6;
+  const absReqPeakTorque = Math.abs(reqPeakTorqueNm);
+  const isVoltageCompliant = absReqPeakTorque <= atReqPeak.maxT + 1e-6;
   const voltageMarginPercent = atReqPeak.maxT > 0
-    ? Math.round(((atReqPeak.maxT - reqPeakTorqueNm) / atReqPeak.maxT) * 100)
+    ? Math.round(((atReqPeak.maxT - absReqPeakTorque) / atReqPeak.maxT) * 100)
     : -100;
 
   return {
@@ -563,7 +671,8 @@ export interface DriveCurrentVerificationResult {
 }
 
 /**
- * Verifies Servo Drive continuous and peak current limits against motor torque demand.
+ * Verifies Servo Drive continuous and peak current limits against motor torque demand,
+ * including PWM frequency, ambient temperature (no unsafe 0.6 floor), and IEC 61800-2 altitude derating.
  */
 export function calculateDriveCurrentVerification(
   motor: { ratedTorque: number; ratedCurrent: number; torqueConstant?: number },
@@ -571,23 +680,32 @@ export function calculateDriveCurrentVerification(
   rmsTorqueNm: number,
   peakTorqueNm: number,
   pwmFrequencyKhz?: number,
-  ambientTempC: number = 40
+  ambientTempC: number = 40,
+  altitudeM: number = 1000
 ): DriveCurrentVerificationResult {
-  const kt = Math.max(0.1, motor.torqueConstant || (motor.ratedTorque / Math.max(0.5, motor.ratedCurrent)));
-  const rmsCurrentA = rmsTorqueNm / kt;
-  const peakCurrentA = peakTorqueNm / (kt * 0.95);
+  const kt = Math.max(0.1, motor.torqueConstant || motor.ratedTorque / Math.max(0.5, motor.ratedCurrent));
+  const rmsCurrentA = Math.abs(rmsTorqueNm) / kt;
+  const peakCurrentA = Math.abs(peakTorqueNm) / (kt * 0.95);
 
   const pwm = pwmFrequencyKhz ?? drive.pwmFrequency ?? 8;
   const pwmEff = calculatePwmAndCableEffects(drive.ratedOutputCurrent || drive.maxCurrent * 0.45, pwm).pwmDeratingFactor;
-  const tempFactor = ambientTempC > 40 ? Math.max(0.6, 1 - 0.015 * (ambientTempC - 40)) : 1.0;
+  // Standard inverter derating: 2.0%/°C above 40°C down to 0 at 65°C, plus 1.0%/100m above 1000m
+  const tempFactor = ambientTempC >= 65
+    ? 0
+    : ambientTempC > 40
+      ? Math.max(0, 1 - 0.02 * (ambientTempC - 40))
+      : 1.0;
+  const altitudeFactor = altitudeM > 1000
+    ? Math.max(0, 1 - 0.01 * ((altitudeM - 1000) / 100))
+    : 1.0;
 
   const nominalDriveCont = drive.ratedOutputCurrent || drive.maxCurrent * 0.45;
-  const deratedContinuousCurrentA = nominalDriveCont * pwmEff * tempFactor;
+  const deratedContinuousCurrentA = nominalDriveCont * pwmEff * tempFactor * altitudeFactor;
   const driveMaxCurrentA = Math.max(0.5, drive.maxCurrent);
 
   const continuousUtilizationPercent = deratedContinuousCurrentA > 0
     ? (rmsCurrentA / deratedContinuousCurrentA) * 100
-    : 999;
+    : rmsCurrentA > 0 ? 999 : 0;
   const peakUtilizationPercent = (peakCurrentA / driveMaxCurrentA) * 100;
 
   return {

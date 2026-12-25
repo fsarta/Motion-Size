@@ -5,6 +5,8 @@ import { exportProjectToCSV, downloadCSV } from '../../utils/exportUtils';
 import { calculateAxisDynamics } from '../../utils/physics';
 import { ModalShell } from '../ui/ModalShell';
 import { useI18n } from '../../i18n/I18nContext';
+import { useUnitSystem } from '../../utils/unitSystem';
+import { getDefaultUnitForSystem, toDisplay } from '../../utils/unitConversion';
 
 interface GlobalBomModalProps {
   isOpen: boolean;
@@ -14,6 +16,9 @@ interface GlobalBomModalProps {
 
 export const GlobalBomModal: React.FC<GlobalBomModalProps> = ({ isOpen, onClose, data }) => {
   const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
+  const torqueUnit = getDefaultUnitForSystem('torque', unitSystem);
+  const fmtT = (nm: number) => `${Number(toDisplay(nm, 'torque', torqueUnit)).toFixed(2)} ${torqueUnit}`;
   const axes: TreeNode[] = [];
   const traverse = (nodes: TreeNode[]) => {
     for (const node of nodes) {
@@ -60,7 +65,7 @@ export const GlobalBomModal: React.FC<GlobalBomModalProps> = ({ isOpen, onClose,
               onClick={onClose}
               className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded font-bold text-xs"
             >
-              Close
+              {t('common.close')}
             </button>
           </div>
         </div>
@@ -69,16 +74,16 @@ export const GlobalBomModal: React.FC<GlobalBomModalProps> = ({ isOpen, onClose,
       <table className="w-full text-left border-collapse text-xs tabular-nums">
         <thead>
           <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold uppercase text-[9px]">
-            <th className="p-2 border border-slate-200 dark:border-slate-700">Axis Name</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700">Mechanism</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700">Gearbox</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700">Ratio</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700">Motor Model</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">Rated Torque</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">Peak Torque</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">Rated Speed</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700">Drive Model</th>
-            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">Status</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700">{t('bom.axisName')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700">{t('bom.mechanism')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700">{t('bom.gearbox')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700">{t('bom.ratio')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700">{t('bom.motorModel')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">{t('bom.ratedTorque')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">{t('bom.peakTorque')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">{t('bom.ratedSpeed')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700">{t('bom.driveModel')}</th>
+            <th className="p-2 border border-slate-200 dark:border-slate-700 text-center">{t('bom.status')}</th>
           </tr>
         </thead>
         <tbody>
@@ -113,10 +118,10 @@ export const GlobalBomModal: React.FC<GlobalBomModalProps> = ({ isOpen, onClose,
                   {motor}
                 </td>
                 <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono">
-                  {p.ratedTorque ? `${p.ratedTorque} Nm` : '-'}
+                  {p.ratedTorque ? fmtT(Number(p.ratedTorque)) : '-'}
                 </td>
                 <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono">
-                  {p.peakTorque ? `${p.peakTorque} Nm` : '-'}
+                  {p.peakTorque ? fmtT(Number(p.peakTorque)) : '-'}
                 </td>
                 <td className="p-2 border border-slate-200 dark:border-slate-700 text-center font-mono">
                   {p.ratedSpeed ? `${p.ratedSpeed} RPM` : '-'}
@@ -127,11 +132,11 @@ export const GlobalBomModal: React.FC<GlobalBomModalProps> = ({ isOpen, onClose,
                 <td className="p-2 border border-slate-200 dark:border-slate-700 text-center">
                   {isConfigured ? (
                     <span className="inline-flex items-center text-emerald-700 font-bold text-[10px] bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                      <CheckCircle2 size={11} className="mr-1" /> Configured
+                      <CheckCircle2 size={11} className="mr-1" /> {t('bom.configured')}
                     </span>
                   ) : (
                     <span className="inline-flex items-center text-amber-700 font-bold text-[10px] bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
-                      <AlertTriangle size={11} className="mr-1" /> Incomplete
+                      <AlertTriangle size={11} className="mr-1" /> {t('bom.incomplete')}
                     </span>
                   )}
                 </td>
@@ -141,7 +146,7 @@ export const GlobalBomModal: React.FC<GlobalBomModalProps> = ({ isOpen, onClose,
           {axes.length === 0 && (
             <tr>
               <td colSpan={10} className="p-6 text-center text-slate-400">
-                No axes found in the current project.
+                {t('bom.noAxes')}
               </td>
             </tr>
           )}

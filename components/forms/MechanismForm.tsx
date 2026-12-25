@@ -19,6 +19,7 @@ type FieldConfig = {
   label: string;
   unitType: UnitType;
   hasCalculator?: boolean;
+  options?: string[];
 };
 
 type MechanismSection = {
@@ -55,6 +56,9 @@ const MECHANISM_STRUCTURES: Record<string, MechanismSection[]> = {
     { section: 'Counter Weight', fields: COUNTER_WEIGHT_FIELDS },
     { section: 'Mechanism', fields: [
       { key: 'screwLead', label: 'Lead (unit/rev)', unitType: 'length' },
+      { key: 'screwDiameter', label: 'Screw Diameter (d₀)', unitType: 'length' },
+      { key: 'screwLength', label: 'Unsupported Length (L)', unitType: 'length' },
+      { key: 'screwSupport', label: 'Bearing Support', unitType: 'factor', options: ['fixed-fixed', 'fixed-simple', 'simple-simple', 'fixed-free'] },
       { key: 'slideMass', label: 'Slide Mass', unitType: 'mass' },
       { key: 'screwInertia', label: 'Ball Screw Inertia', unitType: 'inertia', hasCalculator: true },
       { key: 'mechanismEfficiency', label: 'Efficiency', unitType: 'efficiency' },
@@ -88,6 +92,9 @@ const MECHANISM_STRUCTURES: Record<string, MechanismSection[]> = {
     { section: 'Counter Weight', fields: COUNTER_WEIGHT_FIELDS },
     { section: 'Mechanism', fields: [
       { key: 'pinionPCD', label: 'Pinion PCD', unitType: 'length' },
+      { key: 'gearModule', label: 'Gear Module (m)', unitType: 'length' },
+      { key: 'pinionTeeth', label: 'Pinion Teeth (z)', unitType: 'factor' },
+      { key: 'rackFaceWidth', label: 'Rack Face Width (b)', unitType: 'length' },
       { key: 'rackMass', label: 'Rack Mass', unitType: 'mass' },
       { key: 'pinionInertia', label: 'Pinion Inertia', unitType: 'inertia', hasCalculator: true },
       { key: 'mechanismEfficiency', label: 'Efficiency', unitType: 'efficiency' },
@@ -120,8 +127,11 @@ const MECHANISM_STRUCTURES: Record<string, MechanismSection[]> = {
   ],
   'Rotation Table': [
     { section: 'Load', fields: [
+      { key: 'massLoad', label: 'Table / Load Mass', unitType: 'mass' },
+      { key: 'tableDiameter', label: 'Table Diameter (D)', unitType: 'length' },
       { key: 'rotatingInertia', label: 'Rotating Inertia', unitType: 'inertia', hasCalculator: true },
       { key: 'externalTorque', label: 'External Torque', unitType: 'torque' },
+      { key: 'frictionTorque', label: 'Friction Torque', unitType: 'torque' },
       { key: 'frictionCoeff', label: 'Friction Coefficient', unitType: 'factor', hasCalculator: true },
       { key: 'frictionForce', label: 'Friction Force', unitType: 'force' },
     ]},
@@ -557,16 +567,24 @@ export const MechanismForm = ({ params, onUpdate }: { params: NodeParameters, on
                     <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-400 mb-0.5 flex justify-between items-center h-4">
                       {field.label}
                     </span>
-                    <UnitInput 
-                      value={params[field.key] as string | number | undefined} 
-                      onChange={(val) => handleChange(field.key, val)}
-                      type={field.unitType}
-                      hasCalculator={field.hasCalculator}
-                      onCalculatorClick={() => {
-                        setInlineCalcField(inlineCalcField === field.key ? null : field.key);
-                      }}
-                      unitAsTextbox={field.unitType === 'ratio'}
-                    />
+                    {field.options ? (
+                      <Select
+                        value={String(params[field.key] ?? field.options[0])}
+                        options={field.options}
+                        onChange={(e) => handleChange(field.key, e.target.value)}
+                      />
+                    ) : (
+                      <UnitInput 
+                        value={params[field.key] as string | number | undefined} 
+                        onChange={(val) => handleChange(field.key, val)}
+                        type={field.unitType}
+                        hasCalculator={field.hasCalculator}
+                        onCalculatorClick={() => {
+                          setInlineCalcField(inlineCalcField === field.key ? null : field.key);
+                        }}
+                        unitAsTextbox={field.unitType === 'ratio'}
+                      />
+                    )}
 
                     {/* Inline Smart Popover */}
                     {inlineCalcField === field.key && (

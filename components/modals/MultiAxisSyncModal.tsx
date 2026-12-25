@@ -4,6 +4,7 @@ import { TreeNode, CamSector } from '../../types';
 import { simulateFlyingShearProfile, simulateRotaryKnifeProfile } from '../../utils/motionSynchronism';
 import { useProjectStore } from '../../store/useProjectStore';
 import { useToast } from '../ui/Toast';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 import { InteractiveChart } from '../ui/InteractiveChart';
 
@@ -18,7 +19,8 @@ export const MultiAxisSyncModal: React.FC<MultiAxisSyncModalProps> = ({
   onClose,
   data
 }) => {
-  const { addCamTable, updateCamTable, camTables, updateNode } = useProjectStore();
+  const { t } = useI18n();
+  const { addCamTable, updateCamTable, camTables, updateNode, selectedNodeId } = useProjectStore();
   const toast = useToast();
 
   const axes = useMemo(() => {
@@ -33,7 +35,10 @@ export const MultiAxisSyncModal: React.FC<MultiAxisSyncModalProps> = ({
     return list;
   }, [data]);
 
-  const [targetAxisId, setTargetAxisId] = useState<string>(axes[0]?.id || '');
+  const [targetAxisId, setTargetAxisId] = useState<string>(() => {
+    const match = axes.find((a) => a.id === selectedNodeId);
+    return match?.id || axes[0]?.id || '';
+  });
   const [appType, setAppType] = useState<'flyingShear' | 'rotaryKnife'>('flyingShear');
 
   // Flying Shear inputs
@@ -62,62 +67,73 @@ export const MultiAxisSyncModal: React.FC<MultiAxisSyncModalProps> = ({
 
     let sectors: CamSector[];
     if (appType === 'flyingShear') {
-      const n = shearResult.slaveProfile.length;
-      const syncStart = shearResult.slaveProfile[Math.floor(n * 0.25)];
-      const syncEnd = shearResult.slaveProfile[Math.floor(n * 0.45)];
-      const syncMasterDeg = syncStart?.masterPosDeg ?? 90;
-      const cutMasterEndDeg = syncEnd?.masterPosDeg ?? 162;
-      const syncSlaveMm = syncStart?.slavePosMm ?? shearResult.cuttingStrokeMm * 0.3;
-      const cutSlaveEndMm = syncEnd?.slavePosMm ?? shearResult.cuttingStrokeMm;
+      const profile = shearResult.slaveProfile;
+      const syncStartIdx = profile.findIndex((p) => p.phase === 'sync');
+      const syncEndIdx = profile.reduce((last, p, i) => (p.phase === 'sync' ? i : last), -1);
+      const syncStart = syncStartIdx >= 0 ? profile[syncStartIdx] : profile[Math.floor(profile.length * 0.25)];
+      const syncEnd = syncEndIdx >= 0 ? profile[syncEndIdx] : profile[Math.floor(profile.length * 0.5)];
+      const syncMasterDeg = Math.max(10, Math.round(syncStart?.masterPosDeg ?? 90));
+      const cutMasterEndDeg = Math.min(350, Math.max(syncMasterDeg + 10, Math.round(syncEnd?.masterPosDeg ?? 180)));
+      const syncSlaveMm = Number((syncStart?.slavePosMm ?? 0).toFixed(2));
+      const cutSlaveEndMm = Number((syncEnd?.slavePosMm ?? shearResult.cuttingStrokeMm).toFixed(2));
       sectors = [
         {
           id: 'sync-s1',
           masterStart: 0,
-          masterEnd: Math.round(syncMasterDeg),
+          masterEnd: syncMasterDeg,
           slaveStart: 0,
-          slaveEnd: Number(syncSlaveMm.toFixed(2)),
+          slaveEnd: syncSlaveMm,
           law: 'Poly5'
         },
         {
           id: 'sync-s2',
-          masterStart: Math.round(syncMasterDeg),
-          masterEnd: Math.round(cutMasterEndDeg),
-          slaveStart: Number(syncSlaveMm.toFixed(2)),
-          slaveEnd: Number(cutSlaveEndMm.toFixed(2)),
+          masterStart: syncMasterDeg,
+          masterEnd: cutMasterEndDeg,
+          slaveStart: syncSlaveMm,
+          slaveEnd: cutSlaveEndMm,
           law: 'Straight Line'
         },
         {
           id: 'sync-s3',
-          masterStart: Math.round(cutMasterEndDeg),
+          masterStart: cutMasterEndDeg,
           masterEnd: 360,
-          slaveStart: Number(cutSlaveEndMm.toFixed(2)),
+          slaveStart: cutSlaveEndMm,
           slaveEnd: 0,
           law: 'Poly5'
         }
       ];
     } else {
+      const profile = knifeResult.profile;
+      const syncStartIdx = profile.findIndex((p) => p.isSyncZone);
+      const syncEndIdx = profile.reduce((last, p, i) => (p.isSyncZone ? i : last), -1);
+      const sPt = syncStartIdx >= 0 ? profile[syncStartIdx] : profile[Math.floor(profile.length * 0.35)];
+      const ePt = syncEndIdx >= 0 ? profile[syncEndIdx] : profile[Math.floor(profile.length * 0.65)];
+      const mStart = Math.max(10, Math.round(sPt?.masterDeg ?? 120));
+      const mEnd = Math.min(350, Math.max(mStart + 10, Math.round(ePt?.masterDeg ?? 240)));
+      const slaveStart = Number((sPt?.knifeAngleDeg ?? 120).toFixed(2));
+      const slaveEnd = Number((ePt?.knifeAngleDeg ?? 240).toFixed(2));
       sectors = [
         {
           id: 'rk-s1',
           masterStart: 0,
-          masterEnd: 120,
+          masterEnd: mStart,
           slaveStart: 0,
-          slaveEnd: 120,
+          slaveEnd: slaveStart,
           law: 'Poly5'
         },
         {
           id: 'rk-s2',
-          masterStart: 120,
-          masterEnd: 240,
-          slaveStart: 120,
-          slaveEnd: 240,
+          masterStart: mStart,
+          masterEnd: mEnd,
+          slaveStart: slaveStart,
+          slaveEnd: slaveEnd,
           law: 'Straight Line'
         },
         {
           id: 'rk-s3',
-          masterStart: 240,
+          masterStart: mEnd,
           masterEnd: 360,
-          slaveStart: 240,
+          slaveStart: slaveEnd,
           slaveEnd: 360,
           law: 'Poly5'
         }
@@ -203,7 +219,7 @@ export const MultiAxisSyncModal: React.FC<MultiAxisSyncModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Multi-Axis Synchronism & Electronic Cam Master-Slave Suite"
+      title={t('multiSync.title')}
       subtitle="Flying Shear (Linear Carriage) & Rotary Knife (Continuous Cam) Dynamic Synchronization"
       icon={<GitMerge size={18} />}
       iconBgClass="bg-violet-600 text-white"

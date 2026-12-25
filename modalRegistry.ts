@@ -9,7 +9,8 @@ export type ModalId =
   | 'globalBom' | 'systemCheck' | 'maxStop' | 'projectNotes' | 'technicalReport'
   | 'doc' | 'about' | 'catalog' | 'sharedDcBus' | 'resonance' | 'plcExport'
   | 'scopeTrace' | 'thermalSim' | 'gearboxOptimizer' | 'singleLine'
-  | 'fatigue' | 'directDrive' | 'multiSync' | 'safety' | 'optimusCam' | 'scenarioCompare';
+  | 'fatigue' | 'directDrive' | 'multiSync' | 'safety' | 'optimusCam' | 'scenarioCompare'
+  | 'autoSizer' | 'projectTemplates';
 
 export type AnyModalProps = Record<string, unknown>;
 
@@ -37,7 +38,9 @@ export const MODAL_COMPONENTS: Record<ModalId, React.ComponentType<AnyModalProps
   multiSync: lazyNamed(() => import('./components/modals/MultiAxisSyncModal'), 'MultiAxisSyncModal'),
   safety: lazyNamed(() => import('./components/modals/FunctionalSafetyModal'), 'FunctionalSafetyModal'),
   optimusCam: lazyNamed(() => import('./components/modals/OptimusCamModal'), 'OptimusCamModal'),
-  scenarioCompare: lazyNamed(() => import('./components/modals/ScenarioCompareModal'), 'ScenarioCompareModal')
+  scenarioCompare: lazyNamed(() => import('./components/modals/ScenarioCompareModal'), 'ScenarioCompareModal'),
+  autoSizer: lazyNamed(() => import('./components/modals/AutoSizerModal'), 'AutoSizerModal'),
+  projectTemplates: lazyNamed(() => import('./components/modals/TemplatesModal'), 'TemplatesModal')
 };
 
 export const ComponentDatasheetModal = lazyNamed(

@@ -14,6 +14,7 @@ import {
 import { calculateSharedDcBusEnergy } from '../../utils/physics';
 import { evaluatePowerGroupBus } from '../../utils/motionSimulation';
 import { useProjectStore } from '../../store/useProjectStore';
+import { useI18n } from '../../i18n/I18nContext';
 
 export const PowerGroupForm = ({
   params,
@@ -27,6 +28,7 @@ export const PowerGroupForm = ({
   onOpenBusModal?: () => void;
 }) => {
   const { data, camTables } = useProjectStore();
+  const { t } = useI18n();
 
   const handleChange = (key: string, value: string | number) => {
     onUpdate({ [key]: value });
@@ -72,7 +74,8 @@ export const PowerGroupForm = ({
         peakMotoringKw: parseFloat(peakP.toFixed(2)),
         peakRegenKw: parseFloat(regenP.toFixed(2)),
         kineticEnergyJ: Math.round(kineticJ),
-        inertiaKgCm2: parseFloat(ev.dynamics.totalInertiaKgCm2.toFixed(2))
+        inertiaKgCm2: parseFloat(ev.dynamics.totalInertiaKgCm2.toFixed(2)),
+        phaseOffsetSec: Number(p.phaseOffsetSec || 0)
       };
     });
   }, [busEval.evaluations, axes]);
@@ -86,14 +89,16 @@ export const PowerGroupForm = ({
     });
 
     const isShared = params.configuration !== 'Independent';
-    const totalCapacitanceUf = Math.max(
-      1100,
-      axes.reduce((s, a) => s + (Number(a.parameters?.driveInternalBusCapacitance) || 1100), 0)
-    );
-    const profiles = busEval.evaluations.map((ev) => ({
+    const internalCapUf = axes.reduce((s, a) => s + (Number(a.parameters?.driveInternalBusCapacitance) || 1100), 0);
+    const externalCapUf = Math.max(0, Number(params.externalBusCapacitance) || 0);
+    const totalCapacitanceUf = Math.max(0, internalCapUf + externalCapUf);
+    const operatingHours = Math.max(1, Number(params.operatingHoursPerYear) || 4000);
+    const energyRate = Math.max(0, Number(params.electricityCostPerKwh) || 0.22);
+    const profiles = busEval.evaluations.map((ev, idx) => ({
       axisName: ev.axisLabel,
       timePoints: ev.electricalPower.timePoints,
-      powerWatts: ev.electricalPower.powerWatts
+      powerWatts: ev.electricalPower.powerWatts,
+      phaseOffsetSec: Number(axes[idx]?.parameters?.phaseOffsetSec || 0)
     }));
 
     const chopperVoltage = Math.round(nominalBusVoltage * 1.25);
@@ -102,12 +107,12 @@ export const PowerGroupForm = ({
       cycleTimeSec,
       nominalBusVoltage,
       chopperVoltage,
-      4000,
-      0.22,
+      operatingHours,
+      energyRate,
       totalCapacitanceUf
     );
 
-    const maxBusVoltage = Math.round(nominalBusVoltage * 1.35);
+    const maxBusVoltage = chopperVoltage;
     const capStorageJoules = Math.max(
       0,
       0.5 * (totalCapacitanceUf * 1e-6) * (maxBusVoltage * maxBusVoltage - nominalBusVoltage * nominalBusVoltage)
@@ -163,7 +168,7 @@ export const PowerGroupForm = ({
       sharingAbsorptionKw: parseFloat(effectiveSharingKw.toFixed(2)),
       peakBusVoltageV
     };
-  }, [axisDetails, axes, busEval.evaluations, cycleTimeSec, nominalBusVoltage, params.configuration]);
+  }, [axisDetails, axes, busEval.evaluations, cycleTimeSec, nominalBusVoltage, params.configuration, params.externalBusCapacitance, params.operatingHoursPerYear, params.electricityCostPerKwh]);
 
   return (
     <div className="space-y-6">
@@ -175,7 +180,7 @@ export const PowerGroupForm = ({
           </div>
           <div className="min-w-0">
             <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase truncate">
-              Installed Power
+              {t('pg.contPower')}
             </div>
             <div className="text-base font-bold text-slate-800 dark:text-slate-100 tabular-nums">
               {powerMetrics.totalRatedPowerKw} kW
@@ -189,7 +194,7 @@ export const PowerGroupForm = ({
           </div>
           <div className="min-w-0">
             <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase truncate">
-              Net Peak Grid Infeed
+              {t('pg.netPeakInfeed')}
             </div>
             <div className="text-base font-bold text-amber-600 dark:text-amber-400 tabular-nums">
               {powerMetrics.netPeakInfeedKw} kW
@@ -208,7 +213,7 @@ export const PowerGroupForm = ({
           </div>
           <div className="min-w-0">
             <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase truncate">
-              Kinetic Energy Buffer
+              {t('pg.kineticBuffer')}
             </div>
             <div className="text-base font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
               {powerMetrics.totalKineticEnergyJ} J
@@ -222,7 +227,7 @@ export const PowerGroupForm = ({
           </div>
           <div className="min-w-0">
             <div className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase truncate">
-              Capacitor / Peak Bus
+              {t('pg.capBuffer')}
             </div>
             <div className="text-base font-bold text-violet-700 dark:text-violet-400 tabular-nums">
               {powerMetrics.capStorageJoules} J{' '}
@@ -237,9 +242,9 @@ export const PowerGroupForm = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-4">
         {/* Left Column: Grid Supply & DC Bus */}
         <div className="space-y-3">
-          <SectionHeader title="Mains Supply & DC Bus System" />
+          <SectionHeader title={t('pg.mainsSection')} />
 
-          <InputGroup label="Supply Voltage">
+          <InputGroup label={t('pg.supplyVoltage')}>
             <div className="flex w-full space-x-1.5 items-center">
               <Select
                 value={String(params.supplyVoltage || 400)}
@@ -262,7 +267,7 @@ export const PowerGroupForm = ({
             </div>
           </InputGroup>
 
-          <InputGroup label="Nominal Bus Voltage">
+          <InputGroup label={t('pg.nominalBus')}>
             <div className="flex w-full items-center">
               <div className="flex-1">
                 <UnitInput
@@ -277,7 +282,7 @@ export const PowerGroupForm = ({
             </div>
           </InputGroup>
 
-          <InputGroup label="Cycle Time">
+          <InputGroup label={t('pg.cycleTime')}>
             <UnitInput
               value={params.cycleTime || 4}
               onChange={(v) => handleChange('cycleTime', v)}
@@ -285,19 +290,51 @@ export const PowerGroupForm = ({
             />
           </InputGroup>
 
-          <InputGroup label="Bus Configuration">
+          <InputGroup label={t('pg.busConfig')}>
             <Select
               value={params.configuration || 'Multi-Axis'}
               options={['Multi-Axis', 'Independent', 'Robotic']}
               onChange={(e) => handleChange('configuration', e.target.value)}
             />
           </InputGroup>
+
+          <InputGroup label={t('pg.externalCap')}>
+            <input
+              type="number"
+              min={0}
+              step={100}
+              value={params.externalBusCapacitance ?? 0}
+              onChange={(e) => handleChange('externalBusCapacitance', Math.max(0, Number(e.target.value) || 0))}
+              className="w-full h-7 border border-slate-300 dark:border-slate-600 rounded-sm px-2 text-right text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 tabular-nums"
+            />
+          </InputGroup>
+
+          <InputGroup label={t('pg.dutyTariff')}>
+            <div className="flex w-full space-x-1.5">
+              <input
+                type="number"
+                min={1}
+                step={100}
+                value={params.operatingHoursPerYear ?? 4000}
+                onChange={(e) => handleChange('operatingHoursPerYear', Math.max(1, Number(e.target.value) || 4000))}
+                className="w-1/2 h-7 border border-slate-300 dark:border-slate-600 rounded-sm px-2 text-right text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 tabular-nums"
+              />
+              <input
+                type="number"
+                min={0}
+                step={0.01}
+                value={params.electricityCostPerKwh ?? 0.22}
+                onChange={(e) => handleChange('electricityCostPerKwh', Math.max(0, Number(e.target.value) || 0))}
+                className="w-1/2 h-7 border border-slate-300 dark:border-slate-600 rounded-sm px-2 text-right text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 tabular-nums"
+              />
+            </div>
+          </InputGroup>
         </div>
 
         {/* Right Column: Braking Resistor & Energy Sharing */}
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <SectionHeader title="Regenerative Energy & Braking Resistor" />
+            <SectionHeader title={t('pg.regenSection')} />
             {onOpenBusModal && (
               <button
                 type="button"
@@ -305,28 +342,28 @@ export const PowerGroupForm = ({
                 className="flex items-center space-x-1 px-2.5 py-1 bg-violet-50 dark:bg-violet-950/50 hover:bg-violet-100 dark:hover:bg-violet-900/50 border border-violet-300 dark:border-violet-700 text-violet-800 dark:text-violet-200 text-[11px] font-bold rounded shadow-xs transition-colors shrink-0"
               >
                 <SlidersHorizontal size={12} />
-                <span>Full DC Bus Simulation</span>
+                <span>{t('pg.fullBusSim')}</span>
               </button>
             )}
           </div>
 
           <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-md p-3 space-y-2 text-xs">
             <div className="flex justify-between items-center">
-              <span className="text-slate-600 dark:text-slate-300">Chopper Trigger Threshold:</span>
+              <span className="text-slate-600 dark:text-slate-300">{t('pg.chopperThreshold')}:</span>
               <span className="font-mono font-bold text-slate-800 dark:text-slate-100 tabular-nums">
                 {powerMetrics.chopperVoltage} Vdc
               </span>
             </div>
 
             <div className="flex justify-between items-center">
-              <span className="text-slate-600 dark:text-slate-300">Peak Braking Power:</span>
+              <span className="text-slate-600 dark:text-slate-300">{t('pg.peakBraking')}:</span>
               <span className="font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
                 {(powerMetrics.peakResistorWatts / 1000).toFixed(2)} kW
               </span>
             </div>
 
             <div className="flex justify-between items-center">
-              <span className="text-slate-600 dark:text-slate-300">Continuous Resistor Wattage:</span>
+              <span className="text-slate-600 dark:text-slate-300">{t('pg.contResistor')}:</span>
               <span className="font-mono font-bold text-sky-700 dark:text-sky-400 tabular-nums">
                 {powerMetrics.continuousResistorWatts} W
               </span>
@@ -341,7 +378,7 @@ export const PowerGroupForm = ({
 
             <div className="flex justify-between items-center border-t border-slate-200 dark:border-slate-700 pt-2">
               <span className="text-slate-800 dark:text-slate-100 font-bold">
-                Recommended Minimum Resistor:
+                {t('pg.minResistor')}:
               </span>
               <span className="font-mono font-black text-violet-700 dark:text-violet-400 text-sm tabular-nums">
                 {powerMetrics.minResistanceOhm} Ω
@@ -351,7 +388,7 @@ export const PowerGroupForm = ({
 
           <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-md text-[11px] text-emerald-900 dark:text-emerald-200 space-y-1">
             <div className="flex items-center justify-between font-bold">
-              <span>DC Bus Energy Sharing Status:</span>
+              <span>{t('pg.sharingStatus')}:</span>
               <span className="text-[10px] bg-emerald-200 dark:bg-emerald-900 px-2 py-0.5 rounded text-emerald-950 dark:text-emerald-100">
                 {params.configuration === 'Independent' ? 'DISABLED' : 'ACTIVE'}
               </span>
@@ -360,11 +397,11 @@ export const PowerGroupForm = ({
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px]">
                 <span className="flex items-center text-emerald-800 dark:text-emerald-300 font-medium tabular-nums">
                   <Leaf size={12} className="mr-1 text-emerald-600" />
-                  Annual Energy Saved:{' '}
+                  {t('pg.annualSaved')}:{' '}
                   <strong className="ml-1">{powerMetrics.annualEnergySavedKwh.toLocaleString()} kWh/yr</strong>
                 </span>
                 <span className="text-slate-600 dark:text-slate-300 tabular-nums">
-                  CO₂ Reduction: <strong>{powerMetrics.annualCo2SavedKg.toLocaleString()} kg/yr</strong>
+                  {t('pg.co2Saved')}: <strong>{powerMetrics.annualCo2SavedKg.toLocaleString()} kg/yr</strong>
                 </span>
               </div>
             ) : (
@@ -383,7 +420,7 @@ export const PowerGroupForm = ({
           <div className="bg-slate-100 dark:bg-slate-800 px-3 py-2 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200">
             <span className="flex items-center space-x-1.5">
               <Zap size={14} className="text-sky-600" />
-              <span>Multi-Axis Power & Energy Exchange Breakdown</span>
+              <span>{t('pg.breakdownTitle')}</span>
             </span>
             <span className="text-[10px] font-normal text-slate-500">
               ({axisDetails.length} Connected Axes)
@@ -409,7 +446,14 @@ export const PowerGroupForm = ({
                     idx % 2 === 1 ? 'bg-slate-50/50 dark:bg-slate-800/20' : ''
                   }`}
                 >
-                  <td className="p-2 pl-3 font-semibold text-slate-800 dark:text-slate-100">{ax.label}</td>
+                  <td className="p-2 pl-3 font-semibold text-slate-800 dark:text-slate-100">
+                    <span>{ax.label}</span>
+                    {Math.abs(ax.phaseOffsetSec) > 0.001 && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 font-mono text-[9px] font-bold">
+                        φ +{ax.phaseOffsetSec.toFixed(2)}s
+                      </span>
+                    )}
+                  </td>
                   <td className="p-2 text-slate-500 dark:text-slate-400">{ax.mech}</td>
                   <td className="p-2 text-right font-mono text-slate-600 dark:text-slate-300">
                     {ax.inertiaKgCm2}

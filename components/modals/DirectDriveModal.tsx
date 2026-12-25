@@ -2,6 +2,9 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { Cpu, Zap, ShieldCheck, Gauge } from 'lucide-react';
 import { TreeNode } from '../../types';
 import { calculateLinearMotorDynamics } from '../../utils/physics';
+import { evaluateAxisMotionProfile } from '../../utils/motionSimulation';
+import { useProjectStore } from '../../store/useProjectStore';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 
 interface DirectDriveModalProps {
@@ -15,14 +18,23 @@ export const DirectDriveModal: React.FC<DirectDriveModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
+  const { data, camTables } = useProjectStore();
   const [motorType, setMotorType] = useState<'linear' | 'torque'>('linear');
 
   const p = selectedAxis?.parameters || {};
+  const evalResult = useMemo(() => {
+    if (!selectedAxis) return null;
+    return evaluateAxisMotionProfile(selectedAxis, data, camTables);
+  }, [selectedAxis, data, camTables]);
+
   const defaultMass = Number(p.massLoad ?? p.loadMass ?? 25);
   const [loadMass, setLoadMass] = useState<number>(defaultMass);
   const [maxVelocity, setMaxVelocity] = useState<number>(3.0);
   const [maxAccel, setMaxAccel] = useState<number>(25.0);
   const [frictionForce, setFrictionForce] = useState<number>(40.0);
+  const [inclineAngleDeg, setInclineAngleDeg] = useState<number>(Number(p.inclineAngle || 0));
+  const [ironless, setIronless] = useState<boolean>(false);
 
   // Rotary Torque parameters
   const [tableInertia, setTableInertia] = useState<number>(1.2);
@@ -31,13 +43,40 @@ export const DirectDriveModal: React.FC<DirectDriveModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setLoadMass(Number(p.massLoad ?? p.loadMass ?? 25));
+      if (evalResult) {
+        const dyn = evalResult.dynamics;
+        const isLinear = p.axisUsage === 'Linear';
+        const feedM = (dyn.linearFeedPerRevMm > 0 ? dyn.linearFeedPerRevMm : 10) / 1000;
+        const peakVelLoadRpm = evalResult.metrics.peakSpeed / Math.max(0.001, dyn.gearboxRatio);
+        setLoadMass(Number(Number(dyn.totalMovingMassKg || p.massLoad || p.loadMass || 25).toFixed(2)));
+        setMaxVelocity(Number((isLinear ? (peakVelLoadRpm / 60) * feedM : 3.0).toFixed(2)) || 3.0);
+        setMaxAccel(Number((isLinear ? Math.max(0.1, (evalResult.peakAccelRadS2 * feedM) / (2 * Math.PI)) : 25.0).toFixed(2)) || 25.0);
+        setFrictionForce(Number((Math.max(0, dyn.frictionForceN || 40)).toFixed(1)));
+        setInclineAngleDeg(Number(p.inclineAngle || 0));
+        setTableInertia(Number((Math.max(0.01, dyn.loadSideInertiaKgCm2 / 10000 || 1.2)).toFixed(4)));
+        setTableRpm(Number(Math.max(1, Math.round(peakVelLoadRpm || 250))));
+        setRotaryAccel(Number(Math.max(1, Math.round(evalResult.peakAccelRadS2 || 150))));
+      } else {
+        setLoadMass(Number(p.massLoad ?? p.loadMass ?? 25));
+        setInclineAngleDeg(Number(p.inclineAngle || 0));
+      }
     }
-  }, [isOpen, p.massLoad, p.loadMass]);
+  }, [isOpen, evalResult, p.massLoad, p.loadMass, p.axisUsage, p.inclineAngle]);
 
   const linearResult = useMemo(() => {
-    return calculateLinearMotorDynamics(loadMass, maxVelocity, maxAccel, frictionForce);
-  }, [loadMass, maxVelocity, maxAccel, frictionForce]);
+    const ambientTemp = p.ambientTemp !== undefined ? Number(p.ambientTemp) : 40;
+    const mu = Number(p.frictionCoeff || 0.01);
+    return calculateLinearMotorDynamics(
+      loadMass,
+      maxVelocity,
+      maxAccel,
+      frictionForce,
+      ambientTemp,
+      inclineAngleDeg,
+      mu,
+      ironless
+    );
+  }, [loadMass, maxVelocity, maxAccel, frictionForce, p.ambientTemp, p.frictionCoeff, inclineAngleDeg, ironless]);
 
   const torqueResult = useMemo(() => {
     const peakTorqueNm = tableInertia * rotaryAccel + 15;
@@ -55,7 +94,7 @@ export const DirectDriveModal: React.FC<DirectDriveModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Direct-Drive Mechatronics: Linear & Torque Motors"
+      title={t('directDrive.title')}
       subtitle={`Axis: ${selectedAxis?.label || 'Axis_1'} • Gearless Magnetic Thrust & Zero-Backlash Direct Motion`}
       icon={<Cpu size={18} />}
       iconBgClass="bg-sky-600 text-white"
@@ -156,6 +195,30 @@ export const DirectDriveModal: React.FC<DirectDriveModalProps> = ({
                   onChange={(e) => setFrictionForce(Math.max(0, Number(e.target.value) || 0))}
                   className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
                 />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                  Inclination Angle (°)
+                </label>
+                <input
+                  type="number"
+                  min={-90}
+                  max={90}
+                  value={inclineAngleDeg}
+                  onChange={(e) => setInclineAngleDeg(Math.max(-90, Math.min(90, Number(e.target.value) || 0)))}
+                  className="w-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 rounded p-1.5 text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div className="flex items-end pb-1">
+                <label className="inline-flex items-center space-x-2 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={ironless}
+                    onChange={(e) => setIronless(e.target.checked)}
+                    className="rounded accent-sky-600"
+                  />
+                  <span>Ironless (0 N attraction)</span>
+                </label>
               </div>
             </div>
 

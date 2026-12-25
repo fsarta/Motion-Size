@@ -43,7 +43,7 @@ describe("Complete UI Render Verification", () => {
   it("renders TechnicalReportModal without crashing", () => {
     const html = renderToString(<TechnicalReportModal isOpen={true} onClose={() => {}} data={initialData} />);
     expect(html).toBeDefined();
-    expect(html).toContain("4. Certified Component Technical Datasheets");
+    expect(html).toContain("4. Detailed Component Verification &amp; Datasheets");
   });
 
   it("renders ComponentDatasheetModal for motor, drive, gearbox", () => {

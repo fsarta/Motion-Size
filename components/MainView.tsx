@@ -297,12 +297,24 @@ export const WorkArea = ({
                 />
               )}
               {activeAxisTab === 'motor' && (
-                <MotorForm params={params} onUpdate={handleUpdate} sizingMetrics={effectiveSizingMetrics ?? undefined} />
+                <MotorForm
+                  params={params}
+                  onUpdate={handleUpdate}
+                  sizingMetrics={effectiveSizingMetrics ?? undefined}
+                  axisEvaluation={axisEvaluation}
+                />
               )}
               {activeAxisTab === 'drive' && (
-                <DriveForm params={params} onUpdate={handleUpdate} sizingMetrics={effectiveSizingMetrics ?? undefined} />
+                <DriveForm
+                  params={params}
+                  onUpdate={handleUpdate}
+                  sizingMetrics={effectiveSizingMetrics ?? undefined}
+                  axisEvaluation={axisEvaluation}
+                />
               )}
-              {activeAxisTab === 'gearbox' && <GearboxForm params={params} onUpdate={handleUpdate} />}
+              {activeAxisTab === 'gearbox' && (
+                <GearboxForm params={params} onUpdate={handleUpdate} axisEvaluation={axisEvaluation} />
+              )}
               {activeAxisTab === 'bom' && <BOMView params={params} />}
             </div>
           </div>

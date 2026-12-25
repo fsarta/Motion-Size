@@ -1,5 +1,5 @@
 import { MotionSegment, TimePoint, ProfileType, CamTable, TreeNode, SizingMetrics } from '../types';
-import { MotionLaws } from './motionLaws';
+import { MotionLaws, generate7SegmentSCurve } from './motionLaws';
 import { calculateAxisDynamics, AxisDynamicModel } from './physics';
 
 export interface SimulateMotionOptions {
@@ -72,7 +72,18 @@ export const simulateMotion = (
     const signVel = vel > 0.0001 ? 1 : vel < -0.0001 ? -1 : 0;
     const tFric = friction * signVel;
     const tPayloadMotor = payloadLoadNm / mechRatio;
-    const tTransmitted = tAccLoad + tFric + gravityForce + tPayloadMotor;
+    const tStaticTotal = gravityForce + tPayloadMotor;
+
+    // Static holding torque when axis is stopped (friction helps oppose static load)
+    if (signVel === 0) {
+      const absHold = Math.max(0, Math.abs(tStaticTotal) - friction);
+      const tHold = Math.sign(tStaticTotal) * absHold;
+      const tTransStatic = tAccLoad + tHold;
+      const staticEff = tTransStatic * alphaMotor >= 0 ? 1 / eff : eff;
+      return tMotorSide + (alphaMotor === 0 ? tHold : tTransStatic * staticEff);
+    }
+
+    const tTransmitted = tAccLoad + tFric + tStaticTotal;
 
     // Power transmitted through mechanical drivetrain determines motoring vs regenerating
     const transmittedPower = tTransmitted * omegaMotor;
@@ -87,20 +98,51 @@ export const simulateMotion = (
   };
 
   // 1. Electronic Camming & Master/Follower
-  if ((profileType === 'Master/Follower' || profileType === 'Camming') && masterProfileData && masterProfileData !== 'undefined') {
+  const hasMasterProfile = Boolean(masterProfileData && masterProfileData !== 'undefined');
+  const isCammingVirtualMaster =
+    profileType === 'Camming' &&
+    !hasMasterProfile &&
+    Boolean(camTable && Array.isArray(camTable.sectors) && camTable.sectors.length > 0);
+
+  if (((profileType === 'Master/Follower' || profileType === 'Camming') && hasMasterProfile) || isCammingVirtualMaster) {
     try {
-      const masterSegments = JSON.parse(masterProfileData) as MotionSegment[];
-      const masterPoints = simulateMotion(
-        masterSegments, 0.001, 'Time Based', 1, null, 0, 1, 0, undefined, 'Rotary', 360
-      );
+      let masterPoints: TimePoint[];
+      if (hasMasterProfile) {
+        const masterSegments = JSON.parse(masterProfileData!) as MotionSegment[];
+        masterPoints = simulateMotion(
+          masterSegments, 0.001, 'Time Based', 1, null, 0, 1, 0, undefined, 'Rotary', 360
+        );
+      } else {
+        // Synthesize constant-speed virtual master spanning 0..camTable.masterRange over total cycle time
+        const mRange = Math.max(1, camTable!.masterRange || 360);
+        const totalCycle = Math.max(
+          0.1,
+          (segments || []).reduce((sum, seg) => sum + (Number(seg.duration) || 0), 0) || 1.0
+        );
+        const steps = 360;
+        const dt = totalCycle / steps;
+        const vMaster = mRange / totalCycle;
+        masterPoints = [];
+        for (let i = 0; i <= steps; i++) {
+          masterPoints.push({
+            t: parseFloat((i * dt).toFixed(5)),
+            masterPos: (i / steps) * mRange,
+            pos: (i / steps) * mRange,
+            vel: vMaster,
+            acc: 0,
+            jerk: 0,
+            torque: 0
+          });
+        }
+      }
 
       if (profileType === 'Camming' && camTable && Array.isArray(camTable.sectors) && camTable.sectors.length > 0) {
         const mRange = Math.max(1, camTable.masterRange || 360);
 
         return masterPoints.map((mp, idx) => {
-          // Preserve end-of-cycle angle (e.g. 360 deg) instead of snapping to 0 deg
+          // Preserve end-of-cycle angle (e.g. 360 deg) only on the final sample
           const mPosRaw = mp.pos;
-          const mPos = mPosRaw > 0 && Math.abs(mPosRaw % mRange) < 1e-6 && idx > 0
+          const mPos = idx === masterPoints.length - 1 && mPosRaw > 0 && Math.abs(mPosRaw % mRange) < 1e-6
             ? mRange
             : ((mPosRaw % mRange) + mRange) % mRange;
           const sector = camTable.sectors.find((s) => mPos >= s.masterStart && mPos <= s.masterEnd)
@@ -130,19 +172,16 @@ export const simulateMotion = (
             j = k3 * j_norm * Math.pow(dMdt, 3) + 3 * k2 * a_norm * dMdt * d2Mdt2 + k1 * v_norm * d3Mdt3;
           }
 
-          const slavePos = s * elecRatio;
-          const slaveVel = v * elecRatio;
-          const slaveAcc = a * elecRatio;
-          const slaveJerk = j * elecRatio;
-          const torque = calculateMotorTorque(slaveAcc, slaveVel, 0);
+          // Do not multiply Camming slave output by electronic ratio (cam table already encodes master->slave map)
+          const torque = calculateMotorTorque(a, v, 0);
 
           return {
             t: mp.t,
             masterPos: mp.pos,
-            pos: slavePos,
-            vel: slaveVel,
-            acc: slaveAcc,
-            jerk: slaveJerk,
+            pos: s,
+            vel: v,
+            acc: a,
+            jerk: j,
             torque
           };
         });
@@ -187,6 +226,61 @@ export const simulateMotion = (
     const steps = Math.max(10, Math.min(1000, Math.ceil(T / 0.005)));
     const actualDt = T / steps;
 
+    // Precompute segment-level mode decisions before looping to avoid mid-segment mutation
+    const isSCurveVelRamp =
+      seg.type === 'S-Curve' &&
+      Math.abs(v1 - v0) > 0.001 &&
+      seg.calcTarget !== 'velocity' &&
+      (seg.velocity !== 0 || (Math.abs(v0) > 0.001 && Math.abs(S) < 1e-6));
+    if (seg.type === 'S-Curve' && !isSCurveVelRamp) {
+      v1 = 0;
+    }
+
+    // Precompute 7-Segment S-Curve using user kinematic limits when provided and feasible
+    const sevenSegCustom = (() => {
+      if (seg.type !== '7-Segment S-Curve' || Math.abs(S) <= 1e-6) return null;
+      if (!(seg.accel > 0 && seg.jerk > 0)) return null;
+      const vReq = Math.abs(seg.velocity) > 0 ? Math.abs(seg.velocity) : Math.abs(S) / (T * 0.65);
+      const res = generate7SegmentSCurve(Math.abs(S), vReq, seg.accel, seg.jerk, actualDt);
+      if (res.points.length < 2 || res.totalDuration <= 0 || res.totalDuration > T * 1.02) return null;
+      return { res, sign: Math.sign(S) };
+    })();
+
+    // Precompute Trapezoid parameters once per segment (supports custom accel/decel with or without target velocity)
+    let trapTa = T * 0.25;
+    let trapTd = T * 0.25;
+    let trapVp = S / (T - 0.5 * (trapTa + trapTd));
+    if (seg.type === 'Trapezoid' && seg.accel > 0 && seg.decel > 0) {
+      if (Math.abs(seg.velocity) > 0) {
+        const vCand = Math.sign(S || 1) * Math.abs(seg.velocity);
+        const taCand = Math.abs(vCand) / seg.accel;
+        const tdCand = Math.abs(vCand) / seg.decel;
+        if (taCand + tdCand <= T * 0.99 && taCand > 0 && tdCand > 0) {
+          const tcCand = T - taCand - tdCand;
+          const sCand = vCand * (0.5 * taCand + tcCand + 0.5 * tdCand);
+          if (Math.abs(sCand - S) < Math.max(1e-2, Math.abs(S) * 0.05)) {
+            trapTa = taCand;
+            trapTd = tdCand;
+            trapVp = S / (0.5 * trapTa + tcCand + 0.5 * trapTd);
+          }
+        }
+      } else if (Math.abs(S) > 1e-6) {
+        // Exact quadratic solution: 0.5*(1/a + 1/d)*vp^2 - T*vp + |S| = 0
+        const k = 0.5 * (1 / seg.accel + 1 / seg.decel);
+        const disc = T * T - 4 * k * Math.abs(S);
+        if (disc >= 0) {
+          const vpAbs = (T - Math.sqrt(disc)) / (2 * k);
+          const taCand = vpAbs / seg.accel;
+          const tdCand = vpAbs / seg.decel;
+          if (taCand > 1e-5 && tdCand > 1e-5 && taCand + tdCand <= T + 1e-6) {
+            trapTa = taCand;
+            trapTd = tdCand;
+            trapVp = Math.sign(S) * vpAbs;
+          }
+        }
+      }
+    }
+
     for (let i = 0; i <= steps; i++) {
       const t = i * actualDt;
       let s: number, v: number, a: number, j: number;
@@ -197,7 +291,7 @@ export const simulateMotion = (
         s = v0 * t + 0.5 * a * t * t;
         j = 0;
       } else if (seg.type === 'S-Curve') {
-        if (Math.abs(v1 - v0) > 0.001) {
+        if (isSCurveVelRamp) {
           const deltaV = v1 - v0;
           v = v0 + deltaV * (t / T - Math.sin((2 * Math.PI * t) / T) / (2 * Math.PI));
           s = v0 * t + deltaV * ((t * t) / (2 * T) + (T / (4 * Math.PI * Math.PI)) * (Math.cos((2 * Math.PI * t) / T) - 1));
@@ -209,27 +303,11 @@ export const simulateMotion = (
           v = (S / T) * (1 - Math.cos((2 * Math.PI * t) / T));
           a = ((2 * Math.PI * S) / (T * T)) * Math.sin((2 * Math.PI * t) / T);
           j = ((4 * Math.PI * Math.PI * S) / Math.pow(T, 3)) * Math.cos((2 * Math.PI * t) / T);
-          v1 = 0;
         }
       } else if (seg.type === 'Trapezoid') {
-        // Respect custom accel/decel when feasible, otherwise fall back to 25% / 50% / 25%
-        let ta = T * 0.25;
-        let td = T * 0.25;
-        let vp = S / (T - 0.5 * (ta + td));
-        if (seg.accel > 0 && seg.decel > 0 && Math.abs(seg.velocity) > 0) {
-          const vCand = Math.sign(S || 1) * Math.abs(seg.velocity);
-          const taCand = Math.abs(vCand) / seg.accel;
-          const tdCand = Math.abs(vCand) / seg.decel;
-          if (taCand + tdCand <= T * 0.99 && taCand > 0 && tdCand > 0) {
-            const tcCand = T - taCand - tdCand;
-            const sCand = vCand * (0.5 * taCand + tcCand + 0.5 * tdCand);
-            if (Math.abs(sCand - S) < Math.max(1e-2, Math.abs(S) * 0.05)) {
-              ta = taCand;
-              td = tdCand;
-              vp = S / (0.5 * ta + tcCand + 0.5 * td);
-            }
-          }
-        }
+        const ta = trapTa;
+        const td = trapTd;
+        const vp = trapVp;
         const tc = Math.max(0, T - ta - td);
         if (t <= ta) {
           a = vp / ta;
@@ -270,6 +348,27 @@ export const simulateMotion = (
         v = (S / T) * vNorm;
         a = (S / (T * T)) * aNorm;
         j = (S / Math.pow(T, 3)) * jNorm;
+        v1 = 0;
+      } else if (seg.type === '7-Segment S-Curve' && sevenSegCustom) {
+        const pts = sevenSegCustom.res.points;
+        const sign = sevenSegCustom.sign;
+        const idxRatio = (t / sevenSegCustom.res.totalDuration) * (pts.length - 1);
+        if (idxRatio >= pts.length - 1) {
+          s = S;
+          v = 0;
+          a = 0;
+          j = 0;
+        } else {
+          const i0 = Math.floor(idxRatio);
+          const i1 = Math.min(pts.length - 1, i0 + 1);
+          const alpha = idxRatio - i0;
+          const p0 = pts[i0];
+          const p1 = pts[i1];
+          s = sign * (p0.pos + (p1.pos - p0.pos) * alpha);
+          v = sign * (p0.vel + (p1.vel - p0.vel) * alpha);
+          a = sign * (p0.acc + (p1.acc - p0.acc) * alpha);
+          j = sign * (p0.jerk + (p1.jerk - p0.jerk) * alpha);
+        }
         v1 = 0;
       } else if (seg.type === '7-Segment S-Curve') {
         // Symmetric 7-segment finite-jerk profile where 4*tj + 2*ta + tv === T
@@ -520,7 +619,7 @@ export function evaluateAxisMotionProfile(
     masterProfileData,
     dynamics.frictionTorqueNm,
     dynamics.combinedEfficiency,
-    dynamics.gravityTorqueNm,
+    dynamics.staticLoadTorqueNm,
     camTable,
     axisUsage,
     feed,
@@ -531,9 +630,9 @@ export function evaluateAxisMotionProfile(
     }
   );
 
-  const cycleTimeSec = timeSeries.length > 0 ? Math.max(0.1, timeSeries[timeSeries.length - 1].t) : 1.0;
+  const cycleTimeSec = timeSeries.length > 0 ? Math.max(0.001, timeSeries[timeSeries.length - 1].t) : 1.0;
 
-  // Time-weighted integrals for accurate RMS torque, RMS speed, cubic-mean gearbox torque, and electrical power
+  // Trapezoidal time-weighted integrals for accurate RMS torque, RMS speed, cubic-mean gearbox torque, and electrical power
   let sumTorqueSqDt = 0;
   let sumSpeedSqDt = 0;
   let sumTotalDt = 0;
@@ -550,6 +649,9 @@ export function evaluateAxisMotionProfile(
   const kt = Math.max(0.1, Number(p.torqueConstant) || ((Number(p.ratedTorque) || 6) / Math.max(0.5, Number(p.ratedCurrent) || 4)));
   const rPhPh = Math.max(0.05, Number(p.windingResistance) || 1.2);
   const invEff = 0.97;
+  const velToOmegaFactor = axisUsage === 'Linear'
+    ? (2 * Math.PI * dynamics.gearboxRatio) / feed
+    : (Math.PI * dynamics.gearboxRatio) / 180;
 
   const velToLoadRpm = (vel: number) =>
     axisUsage === 'Linear' ? (Math.abs(vel) / feed) * 60 : Math.abs(vel) / 6;
@@ -557,37 +659,52 @@ export function evaluateAxisMotionProfile(
   const accToLoadRadS2 = (acc: number) =>
     axisUsage === 'Linear' ? (Math.abs(acc) / feed) * 2 * Math.PI : (Math.abs(acc) * Math.PI) / 180;
 
+  const calcLoadOutputTorque = (pt: TimePoint) => {
+    const alphaMotorSigned = pt.acc * velToOmegaFactor;
+    const signVel = pt.vel > 0.0001 ? 1 : pt.vel < -0.0001 ? -1 : 0;
+    const tFric = dynamics.frictionTorqueNm * signVel;
+    const tAccLoad = dynamics.reflectedLoadInertiaKgM2 * alphaMotorSigned;
+    // Exclude motor-side inertia (jMotorSide * alphaMotor) from gearbox output shaft torque
+    return Math.abs(tAccLoad + tFric + dynamics.staticLoadTorqueNm) * dynamics.gearboxRatio;
+  };
+
   for (let i = 0; i < timeSeries.length; i++) {
     const pt = timeSeries[i];
-    const dt = i < timeSeries.length - 1
-      ? Math.max(1e-5, timeSeries[i + 1].t - pt.t)
-      : (timeSeries.length > 1 ? Math.max(1e-5, pt.t - timeSeries[i - 1].t) : cycleTimeSec);
-
     const loadRpm = velToLoadRpm(pt.vel);
     const motorRpm = loadRpm * dynamics.gearboxRatio;
     const absTorque = Math.abs(pt.torque);
-
-    sumTorqueSqDt += pt.torque * pt.torque * dt;
-    sumSpeedSqDt += motorRpm * motorRpm * dt;
-    sumTotalDt += dt;
-
-    const outputTorque = absTorque * dynamics.gearboxRatio * (Number(p.gearboxEfficiency || 97) / 100);
-    sumOutSpeedCubedTorqueDt += loadRpm * Math.pow(outputTorque, 3) * dt;
-    sumOutSpeedAbsDt += loadRpm * dt;
 
     peakTorque = Math.max(peakTorque, absTorque);
     peakSpeed = Math.max(peakSpeed, motorRpm);
     peakAccelRadS2 = Math.max(peakAccelRadS2, accToLoadRadS2(pt.acc));
 
-    // 4-quadrant DC bus electrical power
-    const omegaMotorSigned = (pt.vel * (axisUsage === 'Linear' ? (2 * Math.PI * dynamics.gearboxRatio) / feed : (Math.PI * dynamics.gearboxRatio) / 180));
+    // 4-quadrant DC bus electrical power (inverter losses apply to total AC power)
+    const omegaMotorSigned = pt.vel * velToOmegaFactor;
     const pMechW = pt.torque * omegaMotorSigned;
     const iMotor = absTorque / kt;
     const pCopperW = 1.5 * rPhPh * iMotor * iMotor;
-    const pBusW = pMechW >= 0 ? (pMechW + pCopperW) / invEff : (pMechW + pCopperW) * invEff;
+    const pAcW = pMechW + pCopperW;
+    const pBusW = pAcW >= 0 ? pAcW / invEff : pAcW * invEff;
 
     timePoints.push(pt.t);
     powerWatts.push(parseFloat(pBusW.toFixed(1)));
+
+    if (i < timeSeries.length - 1) {
+      const next = timeSeries[i + 1];
+      const dt = Math.max(0, next.t - pt.t);
+      if (dt > 0) {
+        const nextLoadRpm = velToLoadRpm(next.vel);
+        const nextMotorRpm = nextLoadRpm * dynamics.gearboxRatio;
+        const outT0 = calcLoadOutputTorque(pt);
+        const outT1 = calcLoadOutputTorque(next);
+
+        sumTorqueSqDt += 0.5 * (pt.torque * pt.torque + next.torque * next.torque) * dt;
+        sumSpeedSqDt += 0.5 * (motorRpm * motorRpm + nextMotorRpm * nextMotorRpm) * dt;
+        sumOutSpeedCubedTorqueDt += 0.5 * (loadRpm * Math.pow(outT0, 3) + nextLoadRpm * Math.pow(outT1, 3)) * dt;
+        sumOutSpeedAbsDt += 0.5 * (loadRpm + nextLoadRpm) * dt;
+        sumTotalDt += dt;
+      }
+    }
   }
 
   const denom = Math.max(sumTotalDt, 1e-5);

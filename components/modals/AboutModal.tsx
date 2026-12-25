@@ -15,7 +15,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="About Motion-Size"
+      title={t('about.title')}
       icon={<Activity size={18} />}
       iconBgClass="bg-blue-600 text-white"
       maxWidthClass="max-w-lg"

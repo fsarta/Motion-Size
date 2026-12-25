@@ -13,7 +13,8 @@ import {
   Download
 } from 'lucide-react';
 import { UnitInput, InputGroup, Select, SectionHeader } from './Common';
-import { UnitType } from '../utils/unitConversion';
+import { UnitType, getDefaultUnitForSystem, toDisplay } from '../utils/unitConversion';
+import { useUnitSystem } from '../utils/unitSystem';
 import { MotionSegment, TimePoint, SegmentType, ProfileType, SizingMetrics, NodeParameters } from '../types';
 import { exportMotionProfileToCSV, downloadCSV } from '../utils/exportUtils';
 import { simulateMotion } from '../utils/motionSimulation';
@@ -145,6 +146,7 @@ export const ProfileEditor = ({
 }: ProfileEditorProps) => {
   const { camTables } = useProjectStore();
   const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
 
   const camTable = useMemo(() => {
     if (profileType === 'Camming') {
@@ -388,17 +390,17 @@ export const ProfileEditor = ({
   };
 
   const getUnitLabel = (key: TraceType): string => {
-    if (key === 'pos') return posUnitType === 'angle' ? 'deg' : 'mm';
-    if (key === 'vel') return posUnitType === 'angle' ? 'deg/s' : 'mm/s';
-    if (key === 'acc') return posUnitType === 'angle' ? 'deg/s²' : 'mm/s²';
-    if (key === 'jerk') return posUnitType === 'angle' ? 'deg/s³' : 'mm/s³';
-    if (key === 'torque') return 'Nm';
-    return 'deg';
+    if (key === 'pos') return getDefaultUnitForSystem(posUnitType, unitSystem);
+    if (key === 'vel') return getDefaultUnitForSystem(posUnitType === 'length' ? 'linearSpeed' : 'speed', unitSystem);
+    if (key === 'acc') return getDefaultUnitForSystem(posUnitType === 'length' ? 'linearAcceleration' : 'acceleration', unitSystem);
+    if (key === 'jerk') return getDefaultUnitForSystem(posUnitType === 'length' ? 'linearJerk' : 'jerk', unitSystem);
+    if (key === 'torque') return getDefaultUnitForSystem('torque', unitSystem);
+    return getDefaultUnitForSystem('angle', unitSystem);
   };
 
   const speedUnits = posUnitType === 'angle' ? ['deg/s', 'rpm', 'rad/s'] : ['mm/s', 'm/s', 'in/s'];
   const accUnits = posUnitType === 'angle' ? ['deg/s²', 'rad/s²'] : ['mm/s²', 'm/s²', 'G'];
-  const jerkUnits = posUnitType === 'angle' ? ['deg/s³', 'rad/s³'] : ['mm/s³', 'm/s³'];
+  const jerkUnits = posUnitType === 'angle' ? ['deg/s³', 'rad/s³'] : ['mm/s³', 'm/s³', 'in/s³'];
 
   const xValues = useMemo(() => timeSeries.map((p) => p.t), [timeSeries]);
   const activeTraceList = useMemo(
@@ -468,7 +470,7 @@ export const ProfileEditor = ({
                   <th className="p-2 border-b border-slate-200 dark:border-slate-700">Law</th>
                   <th className="p-2 border-b border-slate-200 dark:border-slate-700">t (s)</th>
                   <th className="p-2 border-b border-slate-200 dark:border-slate-700">
-                    d ({posUnitType === 'angle' ? 'deg' : 'mm'})
+                    d ({getDefaultUnitForSystem(posUnitType, unitSystem)})
                   </th>
                   {!isReadOnly && <th className="p-2 border-b border-slate-200 dark:border-slate-700 w-7"></th>}
                 </tr>
@@ -493,7 +495,7 @@ export const ProfileEditor = ({
                       <td className="p-2 text-slate-400 tabular-nums">{i + 1}</td>
                       <td className="p-2 text-sky-700 dark:text-sky-400 truncate max-w-[115px]">{s.type}</td>
                       <td className="p-2 font-mono tabular-nums">{s.absT.toFixed(3)}</td>
-                      <td className="p-2 font-mono tabular-nums">{s.absD.toFixed(1)}</td>
+                      <td className="p-2 font-mono tabular-nums">{toDisplay(s.absD, posUnitType, getDefaultUnitForSystem(posUnitType, unitSystem))}</td>
                       {!isReadOnly && (
                         <td className="p-2 text-center">
                           <button
@@ -745,7 +747,13 @@ export const ProfileEditor = ({
                 type="button"
                 onClick={() => {
                   if (timeSeries.length > 0) {
-                    const csv = exportMotionProfileToCSV(timeSeries, params?.axisName || 'Axis');
+                    const csv = exportMotionProfileToCSV(timeSeries, params?.axisName || 'Axis', {
+                      pos: getUnitLabel('pos'),
+                      vel: getUnitLabel('vel'),
+                      acc: getUnitLabel('acc'),
+                      jerk: getUnitLabel('jerk'),
+                      torque: getUnitLabel('torque')
+                    });
                     downloadCSV(
                       csv,
                       `${(params?.axisName || 'MotionProfile').replace(/[^a-zA-Z0-9_]/g, '_')}_timeseries.csv`

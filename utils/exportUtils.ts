@@ -4,7 +4,7 @@ import { calculateAxisDynamics } from './physics';
 /** Escapes CSV values and prevents Excel/Sheets CSV formula injection. */
 function escapeCsvCell(raw: string): string {
   const trimmed = raw.trimStart();
-  const isPlainNumber = /^-?\d+(\.\d+)?$/.test(trimmed);
+  const isPlainNumber = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed);
   const safe =
     !isPlainNumber && /^[=+\-@\t\r]/.test(trimmed) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
@@ -75,15 +75,16 @@ export function exportProjectToCSV(data: TreeNode[]): string {
  */
 export function exportMotionProfileToCSV(
   timeSeries: TimePoint[],
-  _axisName: string = 'Axis_1'
+  _axisName: string = 'Axis_1',
+  units?: { pos?: string; vel?: string; acc?: string; jerk?: string; torque?: string }
 ): string {
   const headers = [
     'Time (s)',
-    'Position',
-    'Velocity',
-    'Acceleration',
-    'Jerk',
-    'Motor Torque (Nm)',
+    units?.pos ? `Position (${units.pos})` : 'Position',
+    units?.vel ? `Velocity (${units.vel})` : 'Velocity',
+    units?.acc ? `Acceleration (${units.acc})` : 'Acceleration',
+    units?.jerk ? `Jerk (${units.jerk})` : 'Jerk',
+    units?.torque ? `Motor Torque (${units.torque})` : 'Motor Torque (Nm)',
     'Master Position'
   ];
 
@@ -114,7 +115,7 @@ export function exportCamTableToDXF(
   options: { isRotaryDiscCam?: boolean; baseRadiusMm?: number } = {}
 ): string {
   const { isRotaryDiscCam = false, baseRadiusMm = 50.0 } = options;
-  const safeName = camName.replace(/[^a-zA-Z0-9_]/g, '_');
+  const safeName = (camName.replace(/[^a-zA-Z0-9_]/g, '_') || 'Cam_Profile').slice(0, 31);
 
   const vertices: Array<{ x: number; y: number }> = [];
 
@@ -141,15 +142,17 @@ export function exportCamTableToDXF(
   }
 
   let dxf = '';
-  dxf += '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n';
+  dxf += '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n9\n$MEASUREMENT\n70\n1\n0\nENDSEC\n';
   dxf +=
-    '0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n' +
+    '0\nSECTION\n2\nTABLES\n' +
+    '0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n0\nENDTAB\n' +
+    '0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n' +
     safeName +
     '\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n';
   dxf += '0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n';
   dxf += '0\nSECTION\n2\nENTITIES\n';
 
-  dxf += '0\nPOLYLINE\n8\n' + safeName + '\n66\n1\n70\n' + (isRotaryDiscCam ? '1\n' : '0\n');
+  dxf += '0\nPOLYLINE\n8\n' + safeName + '\n66\n1\n10\n0.0\n20\n0.0\n30\n0.0\n70\n' + (isRotaryDiscCam ? '1\n' : '0\n');
   vertices.forEach((v) => {
     dxf += '0\nVERTEX\n8\n' + safeName + '\n10\n' + v.x + '\n20\n' + v.y + '\n30\n0.0\n';
   });

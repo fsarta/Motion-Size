@@ -19,17 +19,19 @@ export const MotionLaws: Record<CamMotionLaw, (u: number) => [number, number, nu
         ];
     },
     'Sine': (u) => {
+        // Simple Harmonic Motion (SHM): s = 0.5*(1 - cos(pi*u))
         const uClamped = Math.min(1, Math.max(0, u));
-        const pi2 = Math.PI * 2;
+        const pi = Math.PI;
+        const phi = pi * uClamped;
         return [
-            uClamped - Math.sin(pi2 * uClamped) / pi2,
-            1 - Math.cos(pi2 * uClamped),
-            pi2 * Math.sin(pi2 * uClamped),
-            pi2 * pi2 * Math.cos(pi2 * uClamped)
+            0.5 * (1 - Math.cos(phi)),
+            0.5 * pi * Math.sin(phi),
+            0.5 * pi * pi * Math.cos(phi),
+            -0.5 * pi * pi * pi * Math.sin(phi)
         ];
     },
     'Modified Sine': (u) => {
-        // Standard VDI 2143 Modified Sine Motion Law (C^3 continuous)
+        // Standard VDI 2143 Modified Sine Motion Law (C^2 at dwell boundaries, C^3 internal)
         const uC = Math.min(1, Math.max(0, u));
         const pi = Math.PI;
         const c = pi / (4 + pi);
@@ -109,7 +111,7 @@ export const MotionLaws: Record<CamMotionLaw, (u: number) => [number, number, nu
         }
     },
     'Cycloidal': (u) => {
-        // VDI 2143 Standard Cycloidal Motion Law (Gutman)
+        // VDI 2143 Standard Cycloidal Motion Law (Bestehorn Sinoide)
         const uC = Math.min(1, Math.max(0, u));
         const pi2 = 2 * Math.PI;
         const s = uC - Math.sin(pi2 * uC) / pi2;
@@ -163,9 +165,16 @@ export function generate7SegmentSCurve(
 ): { points: SevenSegmentProfilePoint[]; totalDuration: number; actualPeakVelocity: number } {
     const sTarget = Math.abs(targetDistance);
     const sign = targetDistance >= 0 ? 1 : -1;
-    let vMax = Math.max(maxVelocity, 1);
-    let aMax = Math.max(maxAcceleration, 1);
-    const J = Math.max(jerkLimit, 10);
+    if (sTarget <= 1e-9) {
+        return {
+            points: [{ time: 0, pos: 0, vel: 0, acc: 0, jerk: 0, segment: 4 }],
+            totalDuration: 0,
+            actualPeakVelocity: 0
+        };
+    }
+    let vMax = Math.max(maxVelocity, 1e-6);
+    let aMax = Math.max(maxAcceleration, 1e-6);
+    const J = Math.max(jerkLimit, 1e-6);
 
     // Tj is time in jerk phases
     let Tj = aMax / J;
@@ -223,9 +232,10 @@ export function generate7SegmentSCurve(
     const dtStep = Math.max(1e-4, timeStep);
     const points: SevenSegmentProfilePoint[] = [];
     const steps = Math.max(1, Math.min(20000, Math.ceil(totalDuration / dtStep)));
+    const actualDt = totalDuration / steps;
 
     for (let step = 0; step <= steps; step++) {
-        const t = Math.min(step * dtStep, totalDuration);
+        const t = step === steps ? totalDuration : step * actualDt;
         let curP: number;
         let curV: number;
         let curA: number;
@@ -311,7 +321,7 @@ export function generate7SegmentSCurve(
 
     return {
         points,
-        totalDuration: parseFloat(totalDuration.toFixed(3)),
+        totalDuration: parseFloat(totalDuration.toFixed(4)),
         actualPeakVelocity: parseFloat((vMax * sign).toFixed(2))
     };
 }

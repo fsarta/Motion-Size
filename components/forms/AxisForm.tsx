@@ -73,7 +73,7 @@ export const AxisForm = ({
                     : 'bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                 }`}
               >
-                <Disc size={13} /> <span>Rotary (deg)</span>
+                <Disc size={13} /> <span>{t('axis.rotary')}</span>
               </button>
               <button
                 type="button"
@@ -84,7 +84,7 @@ export const AxisForm = ({
                     : 'bg-slate-50 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                 }`}
               >
-                <Ruler size={13} /> <span>Linear (mm)</span>
+                <Ruler size={13} /> <span>{t('axis.linear')}</span>
               </button>
             </div>
           </InputGroup>
@@ -123,6 +123,43 @@ export const AxisForm = ({
                 </InputGroup>
               </>
             )}
+          </div>
+
+          <div className="pt-4">
+            <SectionHeader title={t('axis.environment')} />
+            <InputGroup label={t('axis.ambientTemp')}>
+              <UnitInput
+                type="temperature"
+                value={params.ambientTemp ?? 40}
+                onChange={(val) => handleChange('ambientTemp', val)}
+              />
+            </InputGroup>
+            <InputGroup label={t('axis.altitude')}>
+              <div className="flex w-full items-center space-x-1">
+                <input
+                  type="number"
+                  min={0}
+                  max={5000}
+                  step={100}
+                  className="flex-1 h-7 border border-slate-300 dark:border-slate-600 rounded-sm px-2 text-right text-xs bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 tabular-nums"
+                  value={params.altitude ?? 1000}
+                  onChange={(e) => handleChange('altitude', Number(e.target.value) || 0)}
+                />
+                <span className="h-7 px-2 flex items-center bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-sm text-[11px] text-slate-600 dark:text-slate-300 shrink-0">
+                  m
+                </span>
+              </div>
+            </InputGroup>
+            <InputGroup label={t('axis.supplyVoltage')}>
+              <Select
+                value={String(params.supplyVoltage ?? '')}
+                options={['', '230', '400', '480']}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  onUpdate(v ? { supplyVoltage: Number(v), nominalBusVoltage: Math.round(Number(v) * 1.35) } : { supplyVoltage: '' });
+                }}
+              />
+            </InputGroup>
           </div>
         </div>
 

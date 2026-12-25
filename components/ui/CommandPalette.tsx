@@ -47,28 +47,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const commands = useMemo<CommandAction[]>(() => {
     const tools: CommandAction[] = [
-      { id: 'systemCheck', label: 'System Diagnostics Check', category: 'Analysis', keywords: 'health check error warning', type: 'modal', onSelect: () => onOpenModal('systemCheck') },
-      { id: 'catalog', label: 'Catalog Explorer (Motors, Drives, Gearboxes)', category: 'Sizing', keywords: 'motor drive gearbox compare', type: 'modal', onSelect: () => onOpenModal('catalog') },
-      { id: 'scenarioCompare', label: 'What-If / A-B Sizing Scenario Comparator', category: 'Sizing', keywords: 'what if compare scenario ratio lcc', type: 'modal', onSelect: () => onOpenModal('scenarioCompare') },
-      { id: 'wizard', label: 'EasySize Guided Wizard', category: 'Sizing', keywords: 'new axis wizard', type: 'action', onSelect: onOpenWizard },
-      { id: 'gearboxOptimizer', label: 'Intelligent Gearbox Optimizer (i_opt)', category: 'Sizing', keywords: 'ratio inertia match', type: 'modal', onSelect: () => onOpenModal('gearboxOptimizer') },
-      { id: 'directDrive', label: 'Direct-Drive (Linear & Torque Motors)', category: 'Sizing', keywords: 'linear torque direct', type: 'modal', onSelect: () => onOpenModal('directDrive') },
-      { id: 'sharedDcBus', label: 'Shared DC Bus & Capacitor Sizer', category: 'Power', keywords: 'regen capacitor energy', type: 'modal', onSelect: () => onOpenModal('sharedDcBus') },
-      { id: 'thermalSim', label: '2-Body Dynamic Thermal Simulation', category: 'Dynamics', keywords: 'temperature winding i2t', type: 'modal', onSelect: () => onOpenModal('thermalSim') },
-      { id: 'resonance', label: '2-Mass Mechanical Resonance & Notch Filter', category: 'Dynamics', keywords: 'bode frequency vibration', type: 'modal', onSelect: () => onOpenModal('resonance') },
-      { id: 'fatigue', label: 'Mechanical Fatigue (ISO 3408 / 6336)', category: 'Dynamics', keywords: 'ball screw belt rack', type: 'modal', onSelect: () => onOpenModal('fatigue') },
-      { id: 'maxStop', label: 'Emergency Stop (Max-Stop) Analysis', category: 'Safety', keywords: 'braking distance stop', type: 'modal', onSelect: () => onOpenModal('maxStop') },
-      { id: 'safety', label: 'Functional Safety (STO / SS1 / SLS / ISO 13849)', category: 'Safety', keywords: 'safe motion ple', type: 'modal', onSelect: () => onOpenModal('safety') },
-      { id: 'singleLine', label: 'Single-Line Diagram & Cable Sizing', category: 'Power', keywords: 'cable voltage drop pwm', type: 'modal', onSelect: () => onOpenModal('singleLine') },
-      { id: 'camTables', label: 'Cam Tables Manager', category: 'Cam & Sync', keywords: 'cam table sectors', type: 'action', onSelect: onOpenCamManager },
-      { id: 'optimusCam', label: 'OPTIMUS-CAM Workbench', category: 'Cam & Sync', keywords: 'cam linkage fft shaping step iges', type: 'modal', onSelect: () => onOpenModal('optimusCam') },
-      { id: 'multiSync', label: 'Multi-Axis Sync (Flying Shear / Rotary Knife)', category: 'Cam & Sync', keywords: 'shear knife sync', type: 'modal', onSelect: () => onOpenModal('multiSync') },
-      { id: 'scopeTrace', label: 'Oscilloscope Trace (CSV) Ingestion', category: 'Diagnostics', keywords: 'csv import scope', type: 'modal', onSelect: () => onOpenModal('scopeTrace') },
-      { id: 'plcExport', label: 'PLC Motion Code Exporter (Siemens / Beckhoff / Rockwell)', category: 'Export', keywords: 'scl twincat l5x plcopen', type: 'modal', onSelect: () => onOpenModal('plcExport') },
-      { id: 'technicalReport', label: 'Technical Calculation Report / PDF', category: 'Export', keywords: 'print pdf report', type: 'modal', onSelect: () => onOpenModal('technicalReport') },
-      { id: 'globalBom', label: 'Global Bill of Materials (BOM)', category: 'Export', keywords: 'bom csv parts', type: 'modal', onSelect: () => onOpenModal('globalBom') },
-      { id: 'projectNotes', label: 'Project Notes & Metadata', category: 'Project', keywords: 'title author notes', type: 'modal', onSelect: () => onOpenModal('projectNotes') },
-      { id: 'doc', label: 'Documentation & Engineering Formulas (F1)', category: 'Help', keywords: 'formulas help shortcuts', type: 'modal', onSelect: () => onOpenModal('doc') }
+      { id: 'autoSizer', label: t('cmd.autoSizer'), category: t('cmd.catSizing'), keywords: 'auto size drivetrain motor gearbox drive', type: 'modal', onSelect: () => onOpenModal('autoSizer') },
+      { id: 'projectTemplates', label: t('cmd.templates'), category: t('cmd.catProject'), keywords: 'template gantry hoist cnc packaging', type: 'modal', onSelect: () => onOpenModal('projectTemplates') },
+      { id: 'systemCheck', label: t('cmd.systemCheck'), category: t('cmd.catAnalysis'), keywords: 'health check error warning', type: 'modal', onSelect: () => onOpenModal('systemCheck') },
+      { id: 'catalog', label: t('cmd.catalog'), category: t('cmd.catSizing'), keywords: 'motor drive gearbox compare', type: 'modal', onSelect: () => onOpenModal('catalog') },
+      { id: 'scenarioCompare', label: t('cmd.scenarioCompare'), category: t('cmd.catSizing'), keywords: 'what if compare scenario ratio lcc', type: 'modal', onSelect: () => onOpenModal('scenarioCompare') },
+      { id: 'wizard', label: t('cmd.wizard'), category: t('cmd.catSizing'), keywords: 'new axis wizard', type: 'action', onSelect: onOpenWizard },
+      { id: 'gearboxOptimizer', label: t('cmd.gearboxOptimizer'), category: t('cmd.catSizing'), keywords: 'ratio inertia match', type: 'modal', onSelect: () => onOpenModal('gearboxOptimizer') },
+      { id: 'directDrive', label: t('cmd.directDrive'), category: t('cmd.catSizing'), keywords: 'linear torque direct', type: 'modal', onSelect: () => onOpenModal('directDrive') },
+      { id: 'sharedDcBus', label: t('cmd.sharedDcBus'), category: t('cmd.catPower'), keywords: 'regen capacitor energy gantt phase', type: 'modal', onSelect: () => onOpenModal('sharedDcBus') },
+      { id: 'thermalSim', label: t('cmd.thermalSim'), category: t('cmd.catDynamics'), keywords: 'temperature winding i2t', type: 'modal', onSelect: () => onOpenModal('thermalSim') },
+      { id: 'resonance', label: t('cmd.resonance'), category: t('cmd.catDynamics'), keywords: 'bode frequency vibration', type: 'modal', onSelect: () => onOpenModal('resonance') },
+      { id: 'fatigue', label: t('cmd.fatigue'), category: t('cmd.catDynamics'), keywords: 'ball screw belt rack', type: 'modal', onSelect: () => onOpenModal('fatigue') },
+      { id: 'maxStop', label: t('cmd.maxStop'), category: t('cmd.catSafety'), keywords: 'braking distance stop', type: 'modal', onSelect: () => onOpenModal('maxStop') },
+      { id: 'safety', label: t('cmd.safety'), category: t('cmd.catSafety'), keywords: 'safe motion ple', type: 'modal', onSelect: () => onOpenModal('safety') },
+      { id: 'singleLine', label: t('cmd.singleLine'), category: t('cmd.catPower'), keywords: 'cable voltage drop pwm', type: 'modal', onSelect: () => onOpenModal('singleLine') },
+      { id: 'camTables', label: t('cmd.camTables'), category: t('cmd.catCam'), keywords: 'cam table sectors', type: 'action', onSelect: onOpenCamManager },
+      { id: 'optimusCam', label: t('cmd.optimusCam'), category: t('cmd.catCam'), keywords: 'cam linkage fft shaping step iges', type: 'modal', onSelect: () => onOpenModal('optimusCam') },
+      { id: 'multiSync', label: t('cmd.multiSync'), category: t('cmd.catCam'), keywords: 'shear knife sync', type: 'modal', onSelect: () => onOpenModal('multiSync') },
+      { id: 'scopeTrace', label: t('cmd.scopeTrace'), category: t('cmd.catAnalysis'), keywords: 'csv import scope', type: 'modal', onSelect: () => onOpenModal('scopeTrace') },
+      { id: 'plcExport', label: t('cmd.plcExport'), category: t('cmd.catExport'), keywords: 'scl twincat l5x plcopen', type: 'modal', onSelect: () => onOpenModal('plcExport') },
+      { id: 'technicalReport', label: t('cmd.technicalReport'), category: t('cmd.catExport'), keywords: 'print pdf html report', type: 'modal', onSelect: () => onOpenModal('technicalReport') },
+      { id: 'globalBom', label: t('cmd.globalBom'), category: t('cmd.catExport'), keywords: 'bom csv parts', type: 'modal', onSelect: () => onOpenModal('globalBom') },
+      { id: 'projectNotes', label: t('cmd.projectNotes'), category: t('cmd.catProject'), keywords: 'title author notes', type: 'modal', onSelect: () => onOpenModal('projectNotes') },
+      { id: 'doc', label: t('cmd.doc'), category: t('cmd.catHelp'), keywords: 'formulas help shortcuts', type: 'modal', onSelect: () => onOpenModal('doc') }
     ];
 
     const nodes: CommandAction[] = [];
@@ -87,7 +89,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
     walk(data);
     return [...nodes, ...tools];
-  }, [data, onOpenModal, onSelectNode, onOpenWizard, onOpenCamManager]);
+  }, [data, onOpenModal, onSelectNode, onOpenWizard, onOpenCamManager, t]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -187,6 +189,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               </button>
             ))
           )}
+        </div>
+        <div className="px-3.5 py-1.5 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+          <div className="flex items-center gap-3">
+            <span><kbd className="font-mono font-bold">↑↓</kbd> {t('cmd.navigate')}</span>
+            <span><kbd className="font-mono font-bold">↵</kbd> {t('cmd.execute')}</span>
+          </div>
+          <span><kbd className="font-mono font-bold">ESC</kbd> {t('cmd.close')}</span>
         </div>
       </div>
     </div>

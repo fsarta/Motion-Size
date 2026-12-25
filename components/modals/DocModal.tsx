@@ -23,7 +23,7 @@ export const DocModal: React.FC<DocModalProps> = ({ isOpen, onClose, initialTab 
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Motion-Size Documentation & Engineering Reference"
+      title={t('doc.title')}
       icon={<BookOpen size={18} />}
       iconBgClass="bg-blue-600 text-white"
       maxWidthClass="max-w-4xl"
@@ -88,34 +88,53 @@ export const DocModal: React.FC<DocModalProps> = ({ isOpen, onClose, initialTab 
               When a mass m moves linearly, its equivalent reflected inertia at the load shaft is determined by:
             </p>
             <div className="bg-slate-50 dark:bg-slate-800 p-3 rounded font-mono border border-slate-200 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-slate-100">
-              {'J_mass = m · r_eff² = m · (feedConstant / 2π)² [kg·m²]'}
+              {'J_mass = m · r_eff² = m · ((feedConstant_mm / 1000) / 2π)² [kg·m²]'}
             </div>
             <p>
               Reflected through a speed reducer with ratio i (i = motor_speed / load_speed):
             </p>
             <div className="bg-slate-50 dark:bg-slate-800 p-3 rounded font-mono border border-slate-200 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-slate-100">
-              {'J_reflected = J_load / i²   |   J_total = J_reflected + J_gearbox + J_motor'}
+              {'J_reflected = J_load / i²   |   J_total = J_reflected + J_gearbox + J_motor + J_brake'}
             </div>
 
             <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 pb-1 mt-4">
               2. 4-Quadrant Dynamic Torque Equations
             </h3>
             <p>
-              Motor torque separates rotor+gearbox acceleration from drivetrain-transmitted load torque in motoring vs. regenerating modes:
+              Motor torque separates rotor+brake+gearbox acceleration from drivetrain-transmitted load torque in motoring vs. regenerating modes:
             </p>
             <ul className="list-disc pl-5 space-y-1">
-              <li><strong>Motoring Mode (P_trans &ge; 0):</strong> T_motor = (J_m + J_gb) · &alpha; + (J_L,ref · &alpha; + T_load) / &eta;</li>
-              <li><strong>Regenerating Mode (P_trans &lt; 0):</strong> T_motor = (J_m + J_gb) · &alpha; + (J_L,ref · &alpha; + T_load) · &eta;</li>
+              <li><strong>Motoring Mode (P_trans ≥ 0):</strong> T_motor = (J_m + J_brake + J_gb) · α + (J_L,ref · α + T_load) / η</li>
+              <li><strong>Regenerating Mode (P_trans &lt; 0):</strong> T_motor = (J_m + J_brake + J_gb) · α + (J_L,ref · α + T_load) · η</li>
+              <li><strong>Static Holding (ω = 0):</strong> T_hold = sign(T_static) · max(0, |T_static| − T_friction)</li>
             </ul>
 
             <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 pb-1 mt-4">
-              3. VDI 2143 Cam Motion Laws
+              3. Motion Profile &amp; VDI 2143 Cam Laws
             </h3>
             <ul className="list-disc pl-5 space-y-1">
-              <li><strong>Poly5 (5th Order Polynomial):</strong> Continuous velocity and acceleration, zero jerk jump at dwell boundaries.</li>
-              <li><strong>Cycloidal / Sine:</strong> Smooth trigonometric profile with low peak jerk.</li>
-              <li><strong>Modified Trapezoid (VDI 2143):</strong> Minimizes peak acceleration (A &approx; 4.888) for high inertia transfers.</li>
-              <li><strong>Modified Sine (VDI 2143):</strong> C³-continuous profile with low peak velocity and smooth torque distribution.</li>
+              <li><strong>Trapezoid / Triangle:</strong> Constant acceleration/deceleration segments (supports asymmetric a, d).</li>
+              <li><strong>7-Segment S-Curve:</strong> Finite-jerk piecewise polynomial limiting peak velocity, acceleration, and jerk.</li>
+              <li><strong>Poly5 (5th Order Polynomial):</strong> C²-continuous with zero jerk jump at dwell boundaries.</li>
+              <li><strong>Poly7 (7th Order Polynomial):</strong> C³-continuous (zero snap jump at dwell boundaries).</li>
+              <li><strong>Sine (SHM) / Cycloidal (Bestehorn):</strong> Trigonometric profiles; Cycloidal provides smooth zero-accel dwell transitions.</li>
+              <li><strong>Modified Trapezoid (VDI 2143):</strong> Minimizes peak acceleration (A ≈ 4.888) for high-inertia transfers.</li>
+              <li><strong>Modified Sine (VDI 2143):</strong> C² at dwell boundaries, C³ internally, with low peak velocity and smooth torque distribution.</li>
+            </ul>
+
+            <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 pb-1 mt-4">
+              4. Additional Engineering Physics Domains
+            </h3>
+            <ul className="list-disc pl-5 space-y-1 text-xs">
+              <li><strong>Thermal Derating (IEC 60034-1):</strong> k_amb = √((T_rated − T_amb) / (T_rated − 40)) combined with altitude derating above 1,000 m, plus 2-body winding/frame ODE and symmetric I²t accumulator.</li>
+              <li><strong>Efficiency &amp; LCC (IEC 60034-30-1/2):</strong> Power-dependent log-interpolated IE1–IE5 classification and 10-year total cost of ownership.</li>
+              <li><strong>Voltage-Speed Envelope:</strong> Exact SPMSM I_d = 0 quadratic solution incorporating DC bus voltage, R_phase, L_phase, K_e, K_t, and cable resistance.</li>
+              <li><strong>Shared DC Bus &amp; Braking Resistor:</strong> Two-pass periodic energy sharing simulation with capacitor bank energy buffering and single-pulse resistor overload check.</li>
+              <li><strong>Bearing Fatigue Life (ISO 281 L₁₀ₕ):</strong> Monotonic combined radial/axial load factor P_eq = max(F_r, X·F_r + Y·F_a) with p = 3 (ball) or 10/3 (roller).</li>
+              <li><strong>Ball Screw (ISO 3408), Belt &amp; Rack (ISO 6336):</strong> Whirling critical speed (43.4 / 121.9 / 190.4 / 276.3), Euler buckling with yield cap, DN limit, acoustic belt preload, and tooth root/pitting safety factors.</li>
+              <li><strong>2-Mass Torsional Resonance:</strong> Anti-resonance and resonance frequencies with normalized Bode magnitude and ZV/ZVD/ZVDD/EI input shaping.</li>
+              <li><strong>Functional Safety (EN ISO 13849-1 / IEC 62061):</strong> Gravity-aware STO coasting, SS1 active stop, STO+SBC brake thermal energy, SLS speed supervision, and Max-Stop runaway detection.</li>
+              <li><strong>CAM Synthesis (VDI 2143) &amp; 4-Bar Linkages:</strong> Prime-circle roller offset, exact signed surface curvature, Hertzian contact stress, Grashof classification, and transmission angle analysis.</li>
             </ul>
           </div>
         )}

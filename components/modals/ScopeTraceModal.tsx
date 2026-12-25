@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { Upload, FileSpreadsheet, AlertTriangle, RefreshCw, ArrowDownToLine } from 'lucide-react';
 import { TreeNode, MotionSegment } from '../../types';
 import { parseScopeTraceCsv, TraceIngestionResult } from '../../utils/traceIngestion';
+import { calculateAxisDynamics, calculateThermalDerating } from '../../utils/physics';
 import { useProjectStore } from '../../store/useProjectStore';
 import { useToast } from '../ui/Toast';
+import { useI18n } from '../../i18n/I18nContext';
 import { ModalShell } from '../ui/ModalShell';
 import { InteractiveChart } from '../ui/InteractiveChart';
 
@@ -18,10 +20,13 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
   onClose,
   selectedAxis
 }) => {
+  const { t } = useI18n();
   const { updateNode } = useProjectStore();
   const toast = useToast();
   const [traceResult, setTraceResult] = useState<TraceIngestionResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const dyn = useMemo(() => calculateAxisDynamics(selectedAxis?.parameters || {}), [selectedAxis?.parameters]);
 
   const handleLoadSample = () => {
     const sampleCsv = `Time_s,Position_mm,Speed_rpm,Torque_Nm
@@ -39,7 +44,7 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
 1.20,250.0,0.0,0.0
 `;
     try {
-      const res = parseScopeTraceCsv(sampleCsv, 'Sample_Drive_Scope.csv');
+      const res = parseScopeTraceCsv(sampleCsv, 'Sample_Drive_Scope.csv', dyn.linearFeedPerRevMm || 10, dyn.gearboxRatio);
       setTraceResult(res);
       setErrorMsg(null);
     } catch (e: unknown) {
@@ -56,7 +61,7 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
     reader.onload = (event) => {
       const text = event.target?.result as string;
       try {
-        const res = parseScopeTraceCsv(text, file.name);
+        const res = parseScopeTraceCsv(text, file.name, dyn.linearFeedPerRevMm || 10, dyn.gearboxRatio);
         setTraceResult(res);
         setErrorMsg(null);
       } catch (err: unknown) {
@@ -75,7 +80,8 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
 
     const pts = traceResult.points;
     const isLinear = selectedAxis.parameters?.axisUsage === 'Linear';
-    const feed = Number(selectedAxis.parameters?.feedConstant || (isLinear ? 10 : 360));
+    const feed = dyn.linearFeedPerRevMm > 0 ? dyn.linearFeedPerRevMm : (isLinear ? 10 : 360);
+    const ratio = Math.max(0.001, dyn.gearboxRatio);
     // Downsample trace to <= 20 piecewise Accel/Decel segments for Motion Profile Editor
     const step = Math.max(1, Math.floor(pts.length / 20));
     const segments: MotionSegment[] = [];
@@ -85,8 +91,8 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
       const p1 = pts[nextIdx];
       const dt = Math.max(0.01, Number((p1.timeSec - p0.timeSec).toFixed(4)));
       const dPos = Number((p1.positionMm - p0.positionMm).toFixed(3));
-      const vEnd = isLinear ? (p1.velocityRpm / 60) * feed : p1.velocityRpm * 6;
-      const vStart = isLinear ? (p0.velocityRpm / 60) * feed : p0.velocityRpm * 6;
+      const vEnd = isLinear ? (p1.velocityRpm / ratio / 60) * feed : (p1.velocityRpm / ratio) * 6;
+      const vStart = isLinear ? (p0.velocityRpm / ratio / 60) * feed : (p0.velocityRpm / ratio) * 6;
       const accel = Math.abs((vEnd - vStart) / dt);
       segments.push({
         id: `trace-${i}-${Date.now()}`,
@@ -97,7 +103,7 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
         accel: Number(accel.toFixed(1)),
         decel: Number(accel.toFixed(1)),
         jerk: 0,
-        payload: Number(p1.torqueNm.toFixed(2)),
+        payload: 0,
         calcTarget: 'distance'
       });
     }
@@ -111,9 +117,13 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
   };
 
   const p = selectedAxis?.parameters || {};
-  const ratedTorque = parseFloat(String(p.ratedTorque || 7.5));
+  const derating = calculateThermalDerating(
+    p.ambientTemp !== undefined ? Number(p.ambientTemp) : 40,
+    Number(p.altitude || 1000)
+  );
+  const ratedTorque = parseFloat((parseFloat(String(p.ratedTorque || 7.5)) * derating).toFixed(2));
   const peakTorque = parseFloat(String(p.peakTorque || 18.0));
-  const ratedSpeed = parseFloat(String(p.ratedSpeed || 3000));
+  const peakSpeed = parseFloat(String(p.peakSpeed || p.ratedSpeed || 3000));
 
   const xValues = useMemo(
     () => (traceResult ? traceResult.points.map((pt) => pt.timeSec) : []),
@@ -148,7 +158,7 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Real Scope Trace Ingestion & Profile Analysis"
+      title={t('scope.title')}
       subtitle={`Axis: ${selectedAxis?.label || 'Axis_1'} • Import Drive / Oscilloscope CSV & Verify Kinematics`}
       icon={<FileSpreadsheet size={18} />}
       iconBgClass="bg-sky-600 text-white"
@@ -213,14 +223,24 @@ export const ScopeTraceModal: React.FC<ScopeTraceModalProps> = ({
 
       {traceResult ? (
         <>
+          {traceResult.warnings.length > 0 && (
+            <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded text-amber-800 dark:text-amber-200 text-[11px] space-y-1">
+              {traceResult.warnings.map((w, i) => (
+                <div key={i} className="flex items-start space-x-1.5">
+                  <AlertTriangle size={13} className="shrink-0 mt-0.5" />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
             <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Peak Speed</span>
-              <div className="text-2xl font-mono font-bold text-slate-900 dark:text-slate-100 mt-1">
+              <div className={`text-2xl font-mono font-bold mt-1 ${traceResult.peakVelocityRpm <= peakSpeed ? 'text-slate-900 dark:text-slate-100' : 'text-rose-700'}`}>
                 {traceResult.peakVelocityRpm} <span className="text-xs font-normal">RPM</span>
               </div>
               <div className="text-[10px] text-slate-500 mt-0.5">
-                RMS: {traceResult.rmsVelocityRpm} RPM (Motor limit: {ratedSpeed})
+                RMS: {traceResult.rmsVelocityRpm} RPM (Peak limit: {peakSpeed})
               </div>
             </div>
 

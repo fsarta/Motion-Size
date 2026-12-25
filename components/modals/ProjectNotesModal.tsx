@@ -49,7 +49,7 @@ export const ProjectNotesModal: React.FC<ProjectNotesModalProps> = ({ isOpen, on
     <ModalShell
       isOpen={isOpen}
       onClose={onClose}
-      title="Project Metadata & Engineering Notes"
+      title={t('notes.title')}
       icon={<FileText size={18} />}
       iconBgClass="bg-indigo-600 text-white"
       maxWidthClass="max-w-2xl"

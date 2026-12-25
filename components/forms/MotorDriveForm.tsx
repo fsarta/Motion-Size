@@ -12,7 +12,10 @@ import {
 import { Select } from '../Common';
 import { useCatalogs } from '../../utils/catalogLoader';
 import { useI18n } from '../../i18n/I18nContext';
+import { useUnitSystem } from '../../utils/unitSystem';
+import { formatWithSystemUnit } from '../../utils/unitConversion';
 import { MotorSpec, DriveSpec, GearboxSpec, SizingMetrics, NodeParameters } from '../../types';
+import type { AxisSimulationEvaluation } from '../../utils/motionSimulation';
 import {
   calculateAxisDynamics,
   calculateThermalDerating,
@@ -20,7 +23,8 @@ import {
   calculateHoldingBrakeVerification,
   calculatePwmAndCableEffects,
   calculateMotorLifeCycleCost,
-  calculateDriveCurrentVerification
+  calculateDriveCurrentVerification,
+  resolveAxisBusVoltage
 } from '../../utils/physics';
 import { ComponentDatasheetModal, CatalogExplorerModal } from '../../lazyModals';
 import { ModalShell } from '../ui/ModalShell';
@@ -40,15 +44,18 @@ export const MotorDriveForm = ({
   params,
   onUpdate,
   onlyDrive,
-  sizingMetrics
+  sizingMetrics,
+  axisEvaluation
 }: {
   params: NodeParameters;
   onUpdate: (p: Record<string, unknown>) => void;
   onlyMotor?: boolean;
   onlyDrive?: boolean;
   sizingMetrics?: SizingMetrics;
+  axisEvaluation?: AxisSimulationEvaluation | null;
 }) => {
   const { t } = useI18n();
+  const { system: unitSystem } = useUnitSystem();
   const [vendorFilter, setVendorFilter] = useState<string>('All Vendors');
   const [searchTerm, setSearchTerm] = useState('');
   const [compatibleDrivesOnly, setCompatibleDrivesOnly] = useState(false);
@@ -74,6 +81,8 @@ export const MotorDriveForm = ({
     peakTorque: 15.0,
     ratedPower: 1.5,
     ratedCurrent: 3.5,
+    torqueConstant: 1.43,
+    voltageConstant: 92.0,
     efficiency: 92.0,
     powerFactor: 0.93,
     inertia: 2.5,
@@ -92,6 +101,8 @@ export const MotorDriveForm = ({
     vendor: 'Custom',
     model: 'DRV-Custom-1',
     supplyVoltage: 400,
+    ratedOutputCurrent: 5.0,
+    nominalBusVoltage: 540,
     maxCurrent: 10.0,
     pwmFrequency: 8
   });
@@ -106,9 +117,27 @@ export const MotorDriveForm = ({
   const dynamics = useMemo(() => calculateAxisDynamics(params), [params]);
   const appInertia = dynamics.reflectedLoadInertiaKgCm2;
   const thermalDerating = calculateThermalDerating(
-    parseFloat(String(params.ambientTemp || 40)),
-    parseFloat(String(params.altitude || 1000))
+    parseFloat(String(params.ambientTemp ?? 40)),
+    parseFloat(String(params.altitude || 1000)),
+    params.insulationClass
   );
+
+  const operatingPoints = useMemo(() => {
+    if (!axisEvaluation || !axisEvaluation.timeSeries.length) return [];
+    const dyn = axisEvaluation.dynamics;
+    const isLinear = params.axisUsage === 'Linear';
+    const feed = dyn.linearFeedPerRevMm > 0 ? dyn.linearFeedPerRevMm : isLinear ? 10 : 360;
+    const ratio = Math.max(0.1, dyn.gearboxRatio || 1);
+    const ts = axisEvaluation.timeSeries;
+    const step = Math.max(1, Math.ceil(ts.length / 180));
+    const pts: Array<{ t: number; speedRpm: number; torqueNm: number }> = [];
+    for (let i = 0; i < ts.length; i += step) {
+      const pt = ts[i];
+      const loadRpm = isLinear ? (Math.abs(pt.vel) / feed) * 60 : Math.abs(pt.vel) / 6;
+      pts.push({ t: pt.t, speedRpm: loadRpm * ratio, torqueNm: Math.abs(pt.torque) });
+    }
+    return pts;
+  }, [axisEvaluation, params.axisUsage]);
 
   const req = useMemo(
     () => ({
@@ -146,20 +175,22 @@ export const MotorDriveForm = ({
   }, [params.maxRadialForce, params.ratedSpeed, actualMotorRadialForceN, avgOperatingSpeedRpm]);
 
   // 1. Holding Brake Safety (EN ISO 13849 / EN 81)
+  const brakeDelayMs = selectedMotor?.brakeEngagementTime ?? 40;
   const holdingBrakeVerification = useMemo(() => {
     const brakeTorque = selectedMotor?.brakeTorque || (selectedMotor?.ratedTorque ? selectedMotor.ratedTorque * 1.5 : 8.0);
-    const holdReq = Math.max(0.1, dynamics.gravityTorqueNm);
+    const holdReq = Math.max(0.1, Math.abs(dynamics.gravityTorqueNm));
     return calculateHoldingBrakeVerification(
       holdReq,
       brakeTorque,
-      Number(params.peakSpeed) || 3000,
+      Math.max(10, req.peakSpeed || Number(params.peakSpeed) || 3000),
       dynamics.totalInertiaKgM2,
-      Number(params.feedConstant) || 10,
+      dynamics.linearFeedPerRevMm || Number(params.feedConstant) || 10,
       dynamics.gearboxRatio || 1,
       1500,
-      40
+      brakeDelayMs,
+      params.axisUsage === 'Linear'
     );
-  }, [selectedMotor, dynamics, params.peakSpeed, params.feedConstant]);
+  }, [selectedMotor, dynamics, req.peakSpeed, params.peakSpeed, params.feedConstant, params.axisUsage, brakeDelayMs]);
 
   // 2. Motor Life Cycle Cost & IE Efficiency (IEC 60034-30-2)
   const lccAnalysis = useMemo(() => {
@@ -173,6 +204,7 @@ export const MotorDriveForm = ({
   const cableCrossSectionMm2 = Number(params.cableCrossSection) || 2.5;
   const selectedPwmKhz = Number(params.pwmFrequency) || 8;
 
+  const resolvedBusV = resolveAxisBusVoltage(params);
   const pwmAndCableEffects = useMemo(() => {
     const ratedDriveCurrent = parseFloat(String(params.driveRatedCurrent || params.driveMaxCurrent || 10));
     return calculatePwmAndCableEffects(
@@ -180,9 +212,9 @@ export const MotorDriveForm = ({
       selectedPwmKhz,
       cableLengthM,
       cableCrossSectionMm2,
-      Number(params.nominalBusVoltage || 540)
+      resolvedBusV
     );
-  }, [params.driveRatedCurrent, params.driveMaxCurrent, selectedPwmKhz, cableLengthM, cableCrossSectionMm2, params.nominalBusVoltage]);
+  }, [params.driveRatedCurrent, params.driveMaxCurrent, selectedPwmKhz, cableLengthM, cableCrossSectionMm2, resolvedBusV]);
 
   const driveCurrentCheck = useMemo(() => {
     if (!selectedMotor || !selectedDrive) return null;
@@ -324,6 +356,8 @@ export const MotorDriveForm = ({
       driveVendor: newDrive.vendor,
       driveModel: newDrive.model,
       driveSupplyVoltage: newDrive.supplyVoltage,
+      driveRatedCurrent: newDrive.ratedOutputCurrent ?? Math.max(1, newDrive.maxCurrent / 2),
+      driveNominalBusVoltage: newDrive.nominalBusVoltage ?? Math.round(newDrive.supplyVoltage * 1.35),
       driveMaxCurrent: newDrive.maxCurrent,
       pwmFrequency: newDrive.pwmFrequency
     });
@@ -406,8 +440,16 @@ export const MotorDriveForm = ({
               <input type="number" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newDrive.supplyVoltage} onChange={(e) => setNewDrive({ ...newDrive, supplyVoltage: Number(e.target.value) })} />
             </div>
             <div>
+              <label className="text-[10px] font-bold text-slate-500 block mb-0.5">Rated Current (Arms)</label>
+              <input type="number" step="0.1" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newDrive.ratedOutputCurrent ?? 5} onChange={(e) => setNewDrive({ ...newDrive, ratedOutputCurrent: Number(e.target.value) })} />
+            </div>
+            <div>
               <label className="text-[10px] font-bold text-slate-500 block mb-0.5">Max Current (A)</label>
               <input type="number" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newDrive.maxCurrent} onChange={(e) => setNewDrive({ ...newDrive, maxCurrent: Number(e.target.value) })} />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold text-slate-500 block mb-0.5">Nominal DC Bus (V)</label>
+              <input type="number" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newDrive.nominalBusVoltage ?? 540} onChange={(e) => setNewDrive({ ...newDrive, nominalBusVoltage: Number(e.target.value) })} />
             </div>
             <div>
               <label className="text-[10px] font-bold text-slate-500 block mb-0.5">PWM Frequency (kHz)</label>
@@ -523,8 +565,9 @@ export const MotorDriveForm = ({
           derating={thermalDerating}
           ambientTemp={parseFloat(String(params.ambientTemp || 40))}
           altitude={parseFloat(String(params.altitude || 1000))}
-          initialBusVoltage={Number(params.nominalBusVoltage || params.busVoltage) || 540}
+          initialBusVoltage={resolvedBusV}
           cableResistanceOhm={pwmAndCableEffects.cableResistanceOhm}
+          operatingPoints={operatingPoints}
         />
       )}
 
@@ -562,7 +605,7 @@ export const MotorDriveForm = ({
                 : ''
             }`}
           >
-            {((params.ratedTorque || 0) * thermalDerating).toFixed(2)} Nm
+            {formatWithSystemUnit((params.ratedTorque || 0) * thermalDerating, 'torque', unitSystem, 2)}
           </span>
           {selectedMotor && <span className="text-[9px] text-slate-500 dark:text-slate-400">Kt: {selectedMotor.torqueConstant || 1.4} Nm/A</span>}
         </div>
@@ -577,7 +620,7 @@ export const MotorDriveForm = ({
                 : ''
             }`}
           >
-            {params.peakTorque || 0} Nm
+            {formatWithSystemUnit(params.peakTorque || 0, 'torque', unitSystem, 2)}
           </span>
           {selectedMotor && <span className="text-[9px] text-slate-500 dark:text-slate-400">Imax: {selectedMotor.peakCurrent || 18} A</span>}
         </div>
@@ -590,14 +633,14 @@ export const MotorDriveForm = ({
           <span className="text-[9px] text-slate-500 dark:text-slate-400 font-bold uppercase">Inertia Ratio</span>
           <span
             className={`text-[11px] font-mono font-bold ${
-              params.motorInertia && params.motorInertia > 0 && appInertia / params.motorInertia > (params.allowableInertiaRatio || 10)
+              dynamics.inertiaRatio > (params.allowableInertiaRatio || 10)
                 ? 'text-rose-600 dark:text-rose-400'
                 : 'text-slate-800 dark:text-slate-100'
             }`}
           >
-            {params.motorInertia ? (appInertia / params.motorInertia).toFixed(2) : '-'} : 1
+            {params.motorInertia ? `${dynamics.inertiaRatio.toFixed(2)} : 1` : '-'}
           </span>
-          {selectedMotor && <span className="text-[9px] text-slate-500 dark:text-slate-400">Jm: {selectedMotor.inertia} kg·cm²</span>}
+          {selectedMotor && <span className="text-[9px] text-slate-500 dark:text-slate-400">Jm: {selectedMotor.inertia}{selectedMotor.brakeInertia ? `+${selectedMotor.brakeInertia}` : ''} kg·cm²</span>}
         </div>
         <div className="flex flex-col border-l border-slate-300 dark:border-slate-700 pl-3">
           <span className="text-[9px] text-slate-500 dark:text-slate-400 font-bold uppercase">Env. Derating</span>
@@ -684,7 +727,7 @@ export const MotorDriveForm = ({
             <div className="bg-slate-50 dark:bg-slate-800/70 p-2 rounded border border-slate-200 dark:border-slate-700">
               <span className="text-slate-500 dark:text-slate-400 text-[10px] block">Coasting Free-Fall Drop</span>
               <span className="font-mono font-bold text-amber-700 dark:text-amber-400">{holdingBrakeVerification.freeCoastingDistanceMm} mm</span>
-              <span className="text-[9px] text-slate-400 block">During 40ms spring delay</span>
+              <span className="text-[9px] text-slate-400 block">During {brakeDelayMs}ms spring delay</span>
             </div>
 
             <div className="bg-slate-50 dark:bg-slate-800/70 p-2 rounded border border-slate-200 dark:border-slate-700">
@@ -800,6 +843,9 @@ export const MotorDriveForm = ({
           <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Peak Torque (Nm)</label><input type="number" step="0.1" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.peakTorque} onChange={(e) => setNewMotor({ ...newMotor, peakTorque: Number(e.target.value) })} /></div>
           <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Rated Speed (RPM)</label><input type="number" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.ratedSpeed} onChange={(e) => setNewMotor({ ...newMotor, ratedSpeed: Number(e.target.value) })} /></div>
           <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Peak Speed (RPM)</label><input type="number" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.peakSpeed} onChange={(e) => setNewMotor({ ...newMotor, peakSpeed: Number(e.target.value) })} /></div>
+          <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Rated Current (Arms)</label><input type="number" step="0.1" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.ratedCurrent} onChange={(e) => setNewMotor({ ...newMotor, ratedCurrent: Number(e.target.value) })} /></div>
+          <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Kt (Nm/A)</label><input type="number" step="0.01" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.torqueConstant ?? 1.4} onChange={(e) => setNewMotor({ ...newMotor, torqueConstant: Number(e.target.value) })} /></div>
+          <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Ke (V/krpm)</label><input type="number" step="0.5" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.voltageConstant ?? 90} onChange={(e) => setNewMotor({ ...newMotor, voltageConstant: Number(e.target.value) })} /></div>
           <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Rotor Inertia (kg·cm²)</label><input type="number" step="0.01" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.inertia} onChange={(e) => setNewMotor({ ...newMotor, inertia: Number(e.target.value) })} /></div>
           <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Allowable Ratio</label><input type="number" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.allowableInertiaRatio} onChange={(e) => setNewMotor({ ...newMotor, allowableInertiaRatio: Number(e.target.value) })} /></div>
           <div><label className="text-[10px] font-bold text-slate-500 block mb-0.5">Motor Mass (kg)</label><input type="number" step="0.1" className="w-full border border-slate-300 dark:border-slate-600 p-1.5 rounded bg-white dark:bg-slate-800" value={newMotor.motorMass} onChange={(e) => setNewMotor({ ...newMotor, motorMass: Number(e.target.value) })} /></div>

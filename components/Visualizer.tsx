@@ -394,7 +394,7 @@ export const Visualizer = ({
             {/* Mains Infeed Unit */}
             <div className="mr-6 flex flex-col items-center justify-center h-full shrink-0 z-10 pl-1">
               <div className="text-[9px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                Mains Infeed
+                {t('viz.mainsInfeed')}
               </div>
               <div className="w-16 h-28 bg-gradient-to-b from-slate-100 to-slate-200 dark:from-slate-800 dark:to-slate-900 border border-slate-400 dark:border-slate-600 shadow-sm flex flex-col items-center justify-between p-1.5 rounded-sm">
                 <div className="w-full h-3.5 bg-slate-800 text-emerald-400 font-mono text-[8px] flex items-center justify-center rounded-xs">
@@ -648,7 +648,7 @@ export const Visualizer = ({
                 </div>
 
                 <div className="pt-1.5 border-t border-slate-800 text-[9px] text-slate-400 italic">
-                  Synchronized multi-axis playback from axis motion profiles (cycle {cycleTimeSec.toFixed(2)}s).
+                  {t('viz.syncNote')} ({cycleTimeSec.toFixed(2)}s)
                 </div>
               </div>
             )}

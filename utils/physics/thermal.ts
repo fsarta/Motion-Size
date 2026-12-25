@@ -1,23 +1,45 @@
 /**
- * Ambient temperature and altitude derating factor according to IEC 60034 standards.
+ * Ambient temperature and altitude derating factor according to IEC 60034-1 standards.
  * Standard servo motors are rated for 40°C ambient and <= 1000m altitude.
  */
-export function calculateThermalDerating(ambientTempC: number = 40, altitudeM: number = 1000): number {
-  return getDetailedThermalDerating(ambientTempC, altitudeM).totalFactor;
+function getRatedWindingTemp(insulationClass: string = 'Class F (155°C)'): { maxTemp: number; ratedTemp: number; ratedRise: number } {
+  if (insulationClass.includes('H')) {
+    return { maxTemp: 180, ratedTemp: 165, ratedRise: 125 };
+  }
+  if (insulationClass.includes('B')) {
+    return { maxTemp: 130, ratedTemp: 120, ratedRise: 80 };
+  }
+  return { maxTemp: 155, ratedTemp: 140, ratedRise: 100 };
 }
 
-export function getDetailedThermalDerating(ambientTempC: number = 40, altitudeM: number = 1000) {
+export function calculateThermalDerating(
+  ambientTempC: number = 40,
+  altitudeM: number = 1000,
+  insulationClass: string = 'Class F (155°C)'
+): number {
+  return getDetailedThermalDerating(ambientTempC, altitudeM, insulationClass).totalFactor;
+}
+
+export function getDetailedThermalDerating(
+  ambientTempC: number = 40,
+  altitudeM: number = 1000,
+  insulationClass: string = 'Class F (155°C)'
+) {
+  const { ratedTemp } = getRatedWindingTemp(insulationClass);
   let kT = 1.0;
-  if (ambientTempC >= 155) {
+  if (ambientTempC >= ratedTemp) {
     kT = 0;
   } else if (ambientTempC > 40) {
-    kT = Math.max(0.4, 1.0 - 0.012 * (ambientTempC - 40));
+    // Copper losses scale as I² ~ T², so permissible torque scales as sqrt((T_rated - T_amb)/(T_rated - 40))
+    kT = Math.sqrt(Math.max(0, (ratedTemp - ambientTempC) / (ratedTemp - 40)));
   }
+
   let kh = 1.0;
   if (altitudeM > 1000) {
-    kh = Math.max(0.6, 1.0 - 0.008 * ((altitudeM - 1000) / 100));
+    kh = Math.max(0, 1.0 - 0.008 * ((altitudeM - 1000) / 100));
   }
-  const total = ambientTempC >= 155 ? 0 : Math.max(0.4, kT * kh);
+
+  const total = kT * kh;
   return {
     totalFactor: parseFloat(total.toFixed(3)),
     tempFactor: parseFloat(kT.toFixed(3)),
@@ -46,8 +68,8 @@ export interface ThermalSimulationResult {
 
 /**
  * Simulates dynamic thermal behavior of the servomotor using a 2-body lumped parameter model:
- * Body 1: Copper Winding (fast time constant tau_w ~ 30s)
- * Body 2: Stator/Frame & Casing (slow time constant tau_f ~ 600s)
+ * Body 1: Copper Winding (fast time constant tau_w ~ 35s)
+ * Body 2: Stator/Frame & Casing (slow time constant tau_f ~ 450s or catalog thermalTimeConstant * 60)
  */
 export function simulateDynamicThermalProfile(
   ratedTorqueNm: number = 7.5,
@@ -56,17 +78,19 @@ export function simulateDynamicThermalProfile(
   insulationClass: string = 'Class F (155°C)',
   cycleTimeSec: number = 5.0,
   torqueProfilePoints: Array<{ t: number; torqueNm: number }> = [],
-  numberOfCycles: number = 4
+  numberOfCycles: number = 4,
+  thermalTimeConstantMin?: number
 ): ThermalSimulationResult {
-  const windingLimit = insulationClass.includes('H') ? 180 : insulationClass.includes('B') ? 130 : 155;
-  const tauWindingSec = 35.0; // Winding thermal time constant
-  const tauFrameSec = 450.0;  // Frame thermal time constant
-  const ratedTempRise = 100.0; // Nominal steady-state rise at rated continuous torque (40 + 100 = 140°C <= 155°C)
+  const { maxTemp: windingLimit, ratedRise: ratedTempRise } = getRatedWindingTemp(insulationClass);
+  const tauWindingSec = 35.0;
+  const tauFrameSec = thermalTimeConstantMin && thermalTimeConstantMin > 0
+    ? Math.max(60, thermalTimeConstantMin * 60)
+    : 450.0;
+  const tauI2tSec = 15.0;
   const safeCycleTime = Math.max(0.1, cycleTimeSec);
   const safeCycles = Math.max(1, Math.round(numberOfCycles));
   const safeRatedTorque = Math.max(ratedTorqueNm, 0.1);
 
-  // If no detailed points provided, synthesize a representative trapezoidal torque profile
   let basePoints = torqueProfilePoints;
   if (!basePoints || basePoints.length < 2) {
     basePoints = [
@@ -78,9 +102,11 @@ export function simulateDynamicThermalProfile(
     ];
   }
 
-  const dt = 0.1; // 100ms simulation time step
+  // Adaptive step size avoids aliasing short cycles and ensures Euler stability for small tau
+  const dt = Math.min(0.1, safeCycleTime / 40, tauWindingSec / 20);
   const totalTime = safeCycleTime * safeCycles;
-  const steps = Math.ceil(totalTime / dt);
+  const steps = Math.min(20000, Math.max(1, Math.ceil(totalTime / dt)));
+  const actualDt = totalTime / steps;
 
   const timeSeries: Array<{
     timeSec: number;
@@ -92,17 +118,18 @@ export function simulateDynamicThermalProfile(
 
   let Tw = ambientTempC;
   let Tf = ambientTempC;
-  let i2tAccumulator = 0; // Inverter I²t accumulator (0 to 100%)
+  let i2tState = 0; // First-order dimensionless thermal load theta (1.0 == 100% continuous trip)
 
   let maxWinding = Tw;
   let maxFrame = Tf;
   let maxI2t = 0;
   let lossRatioSum = 0;
   let lossSamples = 0;
+  const decimateStep = Math.max(1, Math.floor(steps / 400));
 
   for (let step = 0; step <= steps; step++) {
-    const t = step * dt;
-    const cycleT = t % safeCycleTime;
+    const t = step * actualDt;
+    const cycleT = step === steps ? safeCycleTime : t % safeCycleTime;
 
     // Interpolate torque at current cycle time
     let currentTorque = basePoints[basePoints.length - 1].torqueNm;
@@ -115,55 +142,56 @@ export function simulateDynamicThermalProfile(
       }
     }
 
-    // Coupled 2-body thermal network:
-    // At continuous steady state (L = 1): dTw/dt = 0 -> Tw - Tf = 45°C; dTf/dt = 0 -> Tf - Ta = 55°C => Tw = Ta + 100°C.
-    const lossRatio = Math.pow(Math.abs(currentTorque) / safeRatedTorque, 2);
-    if (t <= safeCycleTime + 1e-6) {
-      lossRatioSum += lossRatio;
+    const baseLossRatio = Math.pow(Math.abs(currentTorque) / safeRatedTorque, 2);
+    // Copper resistance rises linearly with winding temperature relative to rated winding temp
+    const copperResRatio = Math.max(0.75, (234.5 + Tw) / (234.5 + ambientTempC + ratedTempRise));
+    const lossRatio = baseLossRatio * copperResRatio;
+
+    if (t < safeCycleTime - 1e-9) {
+      lossRatioSum += baseLossRatio;
       lossSamples++;
     }
-    const dTw = ((ratedTempRise * 0.45 * lossRatio - (Tw - Tf)) / tauWindingSec) * dt;
-    const dTf = (((55 / 45) * (Tw - Tf) - (Tf - ambientTempC)) / tauFrameSec) * dt;
+
+    // Coupled 2-body thermal network: at steady state (L=1), Tw-Tf = 0.45*R, Tf-Ta = 0.55*R => Tw = Ta + R
+    const dTw = ((ratedTempRise * 0.45 * lossRatio - (Tw - Tf)) / tauWindingSec) * actualDt;
+    const dTf = (((55 / 45) * (Tw - Tf) - (Tf - ambientTempC)) / tauFrameSec) * actualDt;
     Tw += dTw;
     Tf += dTf;
 
-    // Inverter I²t accumulator simulation
-    const currentRatio = Math.abs(currentTorque) / safeRatedTorque;
-    if (currentRatio > 1.0) {
-      i2tAccumulator += (Math.pow(currentRatio, 2) - 1.0) * (dt / 10.0) * 100;
-    } else {
-      i2tAccumulator -= (1.0 - Math.pow(currentRatio, 2)) * (dt / 15.0) * 100;
-    }
-    i2tAccumulator = Math.min(Math.max(i2tAccumulator, 0), 100);
+    // Symmetric first-order thermal I²t ODE: dTheta/dt = (L - Theta) / tau_i2t
+    // Guarantees that any cyclic profile with I_rms < I_N stays strictly below 100%
+    const dI2t = ((baseLossRatio - i2tState) / tauI2tSec) * actualDt;
+    i2tState = Math.max(0, i2tState + dI2t);
+    const i2tPct = Math.min(100, i2tState * 100);
 
     maxWinding = Math.max(maxWinding, Tw);
     maxFrame = Math.max(maxFrame, Tf);
-    maxI2t = Math.max(maxI2t, i2tAccumulator);
+    maxI2t = Math.max(maxI2t, i2tPct);
 
-    // Record data points (decimate for smooth UI performance)
-    if (step % 2 === 0 || step === steps) {
+    if (step % decimateStep === 0 || step === steps) {
       timeSeries.push({
-        timeSec: parseFloat(t.toFixed(1)),
+        timeSec: parseFloat(t.toFixed(2)),
         torqueNm: parseFloat(currentTorque.toFixed(2)),
         windingTempC: parseFloat(Tw.toFixed(1)),
         frameTempC: parseFloat(Tf.toFixed(1)),
-        i2tPercent: parseFloat(i2tAccumulator.toFixed(1))
+        i2tPercent: parseFloat(i2tPct.toFixed(1))
       });
     }
   }
 
   const meanLossRatio = lossSamples > 0 ? lossRatioSum / lossSamples : 0;
-  // Analytical cyclic steady-state winding temperature (t -> infinity)
-  const steadyStateWindingTempC = parseFloat(Math.max(maxWinding, ambientTempC + ratedTempRise * meanLossRatio).toFixed(1));
+  const steadyStateWindingTempC = parseFloat(
+    Math.max(maxWinding, ambientTempC + ratedTempRise * meanLossRatio).toFixed(1)
+  );
   const governingTempC = Math.max(maxWinding, steadyStateWindingTempC);
   const tempMarginC = parseFloat((windingLimit - governingTempC).toFixed(1));
   let status: 'safe' | 'warning' | 'trip' = 'safe';
   let summaryMessage = 'Motor thermal equilibrium is within certified insulation class limits.';
 
-  if (governingTempC >= windingLimit || maxI2t >= 95) {
+  if (governingTempC >= windingLimit || maxI2t >= 99.5) {
     status = 'trip';
     summaryMessage = `THERMAL OVERLOAD: Steady-state winding temperature (${steadyStateWindingTempC.toFixed(0)}°C) exceeds ${insulationClass} limit (${windingLimit}°C).`;
-  } else if (tempMarginC < 15 || maxI2t > 75) {
+  } else if (tempMarginC < 15 || maxI2t > 80) {
     status = 'warning';
     summaryMessage = `Thermal warning: Low steady-state safety margin (${tempMarginC}°C to ${windingLimit}°C limit). Consider forced cooling or longer dwell.`;
   }
@@ -193,6 +221,41 @@ export interface MotorLifeCycleCostResult {
   estimated10YearCo2Tons: number;
 }
 
+/**
+ * Interpolated IEC 60034-30-1 / 30-2 IE3 efficiency reference curve (4-pole, 50 Hz) vs rated power (kW).
+ */
+function classifyIecEfficiency(ratedPowerKw: number, efficiencyPercent: number): 'IE1' | 'IE2' | 'IE3' | 'IE4' | 'IE5' {
+  const table: Array<[number, number]> = [
+    [0.12, 64.8],
+    [0.37, 73.0],
+    [0.75, 82.5],
+    [1.5, 85.3],
+    [3.0, 87.7],
+    [5.5, 89.6],
+    [11.0, 91.4],
+    [22.0, 93.0],
+    [45.0, 94.2],
+    [100.0, 95.4]
+  ];
+  const p = Math.max(0.12, Math.min(100, ratedPowerKw));
+  let ie3Ref = table[table.length - 1][1];
+  for (let i = 0; i < table.length - 1; i++) {
+    const [p0, e0] = table[i];
+    const [p1, e1] = table[i + 1];
+    if (p >= p0 && p <= p1) {
+      const alpha = (Math.log(p) - Math.log(p0)) / (Math.log(p1) - Math.log(p0));
+      ie3Ref = e0 + alpha * (e1 - e0);
+      break;
+    }
+  }
+  const lossMargin = (100 - efficiencyPercent) / Math.max(0.1, 100 - ie3Ref);
+  if (lossMargin <= 0.68) return 'IE5';
+  if (lossMargin <= 0.85) return 'IE4';
+  if (efficiencyPercent >= ie3Ref - 0.1) return 'IE3';
+  if (lossMargin <= 1.25) return 'IE2';
+  return 'IE1';
+}
+
 export function calculateMotorLifeCycleCost(
   ratedPowerKw: number = 3.0,
   efficiencyPercent: number = 92.5,
@@ -203,27 +266,28 @@ export function calculateMotorLifeCycleCost(
   annualMaintenanceEuro: number = 40,
   dutyFactor: number = 0.45
 ): MotorLifeCycleCostResult {
+  const safePower = Math.max(0, ratedPowerKw);
+  const safeHours = Math.max(0, operatingHoursPerYear);
+  const safeYears = Math.max(0, yearsOfOperation);
   const eff = Math.max(0.5, Math.min(0.99, efficiencyPercent / 100));
   const safeDuty = Math.max(0.05, Math.min(1.0, dutyFactor));
 
-  const annualEnergyKwh = Math.round(((ratedPowerKw * safeDuty) / eff) * operatingHoursPerYear);
-  const annualElectricityCostEuro = Math.round(annualEnergyKwh * electricityCostPerKwh);
-  const total10YearEnergyCostEuro = annualElectricityCostEuro * yearsOfOperation;
-  const totalMaintenance = annualMaintenanceEuro * yearsOfOperation;
-  const totalLccEuro = purchaseCostEuro + total10YearEnergyCostEuro + totalMaintenance;
+  const exactAnnualKwh = ((safePower * safeDuty) / eff) * safeHours;
+  const exactAnnualCostEur = exactAnnualKwh * Math.max(0, electricityCostPerKwh);
+  const annualEnergyKwh = Math.round(exactAnnualKwh);
+  const annualElectricityCostEuro = Math.round(exactAnnualCostEur);
+  const total10YearEnergyCostEuro = Math.round(exactAnnualCostEur * safeYears);
+  const totalMaintenance = Math.max(0, annualMaintenanceEuro) * safeYears;
+  const totalLccEuro = Math.round(Math.max(0, purchaseCostEuro) + exactAnnualCostEur * safeYears + totalMaintenance);
 
   const energyCostSharePercent = totalLccEuro > 0
     ? parseFloat(((total10YearEnergyCostEuro / totalLccEuro) * 100).toFixed(1))
     : 0;
-  const annualCo2Kg = Math.round(annualEnergyKwh * 0.38);
-  const estimated10YearCo2Tons = parseFloat(((annualCo2Kg * yearsOfOperation) / 1000).toFixed(1));
+  const exactAnnualCo2Kg = exactAnnualKwh * 0.38;
+  const annualCo2Kg = Math.round(exactAnnualCo2Kg);
+  const estimated10YearCo2Tons = parseFloat(((exactAnnualCo2Kg * safeYears) / 1000).toFixed(1));
 
-  let efficiencyClass: 'IE1' | 'IE2' | 'IE3' | 'IE4' | 'IE5';
-  if (efficiencyPercent >= 94.0) efficiencyClass = 'IE5';
-  else if (efficiencyPercent >= 91.5) efficiencyClass = 'IE4';
-  else if (efficiencyPercent >= 88.0) efficiencyClass = 'IE3';
-  else if (efficiencyPercent >= 84.0) efficiencyClass = 'IE2';
-  else efficiencyClass = 'IE1';
+  const efficiencyClass = classifyIecEfficiency(safePower, efficiencyPercent);
 
   return {
     efficiencyClass,

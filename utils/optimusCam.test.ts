@@ -88,8 +88,11 @@ describe('OPTIMUS-CAM® Analytical Cam Synthesis Engine', () => {
 
     const barrel = synthesizeCamProfile(barrelParams);
     expect(barrel.points.length).toBe(361);
-    expect(barrel.maxHertzianStressMpa).toBeGreaterThan(50);
+    // Positive-drive barrel groove cam has no return spring (pure inertial Hertzian contact)
+    expect(barrel.maxHertzianStressMpa).toBeGreaterThan(20);
     expect(barrel.rollerBearingL10h).toBeGreaterThan(500);
+    expect(barrel.isFollowerContactSafe).toBe(true);
+    expect(barrel.points.some((pt) => (pt.profileSurfaceZ ?? 0) > 0)).toBe(true);
 
     const conjugateParams: CamSynthesisParameters = {
       camType: 'conjugate_double_track',
@@ -251,5 +254,32 @@ describe('CAD/CAM/CNC & PLC Cam Table Post-Processor', () => {
     const siemensXml = generateSiemensToCamXml(testPts, 'Siemens_Cam1');
     expect(siemensXml).toContain('<CamObject Name="Siemens_Cam1" Type="TO_Cam"');
     expect(siemensXml).toContain('<SamplePoint Index="0" Lead="50.0000"');
+  });
+
+  it('supports zero-padded 361-point FFT, ZVDD/EI shapers, ISO-8601 STEP & Hollerith IGES', () => {
+    const signal = Array.from({ length: 361 }, (_, i) => Math.sin((2 * Math.PI * 10 * i) / 360));
+    const fft = computeFftSpectrum(signal, 360);
+    expect(fft.length).toBeGreaterThan(128);
+
+    const raw = Array.from({ length: 60 }, (_, i) => ({
+      t: i * 0.005,
+      pos: i * 2,
+      vel: 400,
+      acc: i < 30 ? 20 : -20
+    }));
+    const zvdd = generateInputShapedProfile(raw, 25, 0.05, 'ZVDD');
+    const ei = generateInputShapedProfile(raw, 25, 0.05, 'EI');
+    expect(zvdd.impulseAmplitudes.length).toBe(4);
+    expect(ei.impulseAmplitudes.length).toBe(3);
+
+    const step = generateStepAp242Cam(testPts, 'Cam_Test');
+    expect(step).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(step).toContain('SHAPE_DEFINITION_REPRESENTATION');
+
+    const iges = generateIgesCam(testPts, 'Cam_Test');
+    expect(iges).toContain('1H,');
+    expect(iges).toContain('2HMM');
+    const lines = iges.trimEnd().split('\n');
+    expect(lines.every((l) => l.length === 80)).toBe(true);
   });
 });

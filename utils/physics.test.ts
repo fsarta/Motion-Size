@@ -32,7 +32,8 @@ import { MotionLaws, generate7SegmentSCurve } from './motionLaws';
 import { simulateMotion } from '../engines/motionWorker';
 import { evaluateAxisMotionProfile } from './motionSimulation';
 import { generatePlcMotionCode } from './plcExport';
-import { exportCustomCatalog, importCustomCatalog } from '../catalogData';
+import { exportCustomCatalog, importCustomCatalog, defaultDriveCatalog } from '../catalogData';
+import { parseScopeTraceCsv } from './traceIngestion';
 import { exportCamTableToDXF, exportMotionProfileToCSV, exportProjectToCSV } from './exportUtils';
 import { TreeNode } from '../types';
 
@@ -112,8 +113,9 @@ describe('Physics Utilities', () => {
   it('evaluates thermal derating above 40 C', () => {
     expect(calculateThermalDerating(40)).toBe(1.0);
     expect(calculateThermalDerating(30)).toBe(1.0);
-    expect(calculateThermalDerating(50)).toBeCloseTo(0.88, 2);
-    expect(calculateThermalDerating(60)).toBeCloseTo(0.76, 2);
+    // IEC 60034-1 Class F (rated 140°C): sqrt((140-T)/100)
+    expect(calculateThermalDerating(50)).toBeCloseTo(0.949, 2);
+    expect(calculateThermalDerating(60)).toBeCloseTo(0.894, 2);
   });
 
   it('calculates max-stop stopping distance and time', () => {
@@ -335,7 +337,8 @@ describe('Physics Utilities', () => {
     const derateHighAltitude = getDetailedThermalDerating(50, 2000);
     expect(derateHighAltitude.tempFactor).toBeLessThan(1.0);
     expect(derateHighAltitude.altitudeFactor).toBeLessThan(1.0);
-    expect(derateHighAltitude.totalFactor).toBeLessThan(0.85);
+    // Class F: sqrt(90/100) * (1 - 0.08) ≈ 0.873
+    expect(derateHighAltitude.totalFactor).toBeLessThan(0.90);
   });
 
   it('exports and imports OEM custom component catalog in JSON format', () => {
@@ -375,7 +378,9 @@ describe('Physics Utilities', () => {
 
   it('calculates 10-year motor life cycle cost and efficiency class (IEC 60034-30-2)', () => {
     const lcc = calculateMotorLifeCycleCost(4.0, 93.0, 4000, 10, 0.20, 1200, 50);
-    expect(lcc.efficiencyClass).toBe('IE4');
+    expect(lcc.efficiencyClass).toBe('IE5');
+    const lccIe4 = calculateMotorLifeCycleCost(4.0, 91.5, 4000, 10, 0.20, 1200, 50);
+    expect(lccIe4.efficiencyClass).toBe('IE4');
     expect(lcc.annualEnergyKwh).toBeGreaterThan(0);
     expect(lcc.totalLccEuro).toBeGreaterThan(lcc.annualElectricityCostEuro);
     expect(lcc.energyCostSharePercent).toBeGreaterThan(80); // Typically >80% is electricity
@@ -512,7 +517,8 @@ describe('Physics Utilities', () => {
     const beckhoff = generatePlcMotionCode(axisNode, 'beckhoff');
     expect(beckhoff.code).toContain('<TcMotionPackage xmlns=');
     expect(beckhoff.code).toContain('</TcMotionPackage>');
-    expect(beckhoff.code).toContain('END_PROGRAM');
+    expect(beckhoff.code).toContain('PROGRAM PRG_');
+    expect(beckhoff.code).not.toContain('END_PROGRAM');
 
     const rockwell = generatePlcMotionCode(axisNode, 'rockwell');
     expect(rockwell.code).toContain('<Programs Use="Context">');
@@ -575,5 +581,103 @@ describe('Physics Utilities', () => {
     expect(getDefaultUnitForSystem('mass', 'imperial')).toBe('lb');
     expect(getDefaultUnitForSystem('torque', 'imperial')).toBe('lb-in');
     expect(getUnitsForType('linearJerk')).toContain('in/s³');
+  });
+
+  it('Wave 3 regressions: inertia ratio reflection, runaway max-stop, monotonic bearing life & voltage ceiling', () => {
+    // 1. calculateInertiaPhysics divides by ratio^2
+    const comp1: InertiaComponent = {
+      id: 'r1', name: 'Cyl', type: 'Solid Cylinder', quantity: 1, ratio: 1,
+      mass: 0, volume: 0, material: 'Steel', density: 7850,
+      d1: 100, d2: 0, h: 100, w: 0, l: 0, r_offset: 0, inertia: 0
+    };
+    const comp2 = { ...comp1, id: 'r2', ratio: 2 };
+    const j1 = calculateInertiaPhysics(comp1).inertia;
+    const j2 = calculateInertiaPhysics(comp2).inertia;
+    expect(j2).toBeCloseTo(j1 / 4, 4);
+
+    // 2. calculateMaxStop returns Infinity on gravity runaway
+    const runaway = calculateMaxStop(0.01, 1000, 2, 0.5, 10, 1, true, 5);
+    expect(runaway.stopTimeSec).toBe(Infinity);
+    expect(runaway.stopDistanceMm).toBe(Infinity);
+
+    // 3. calculateEquivalentBearingLife is strictly monotonic across fa/fr = e
+    const lifeBelow = calculateEquivalentBearingLife(20000, 1000, 3000, 500, 1500, 'ball', 149);
+    const lifeAbove = calculateEquivalentBearingLife(20000, 1000, 3000, 500, 1500, 'ball', 151);
+    expect(lifeAbove.equivalentRadialForceN).toBeGreaterThanOrEqual(lifeBelow.equivalentRadialForceN);
+    expect(lifeAbove.lifeHours).toBeLessThanOrEqual(lifeBelow.lifeHours);
+
+    // 4. calculateVoltageSpeedEnvelope returns 0 Nm when back-EMF exceeds available bus voltage
+    const env = calculateVoltageSpeedEnvelope(
+      { ratedTorque: 5, peakTorque: 15, ratedSpeed: 3000, peakSpeed: 10000, ratedCurrent: 4, voltageConstant: 120, torqueConstant: 1.5, windingResistance: 1, windingInductance: 5, polePairs: 4 },
+      230,
+      10000,
+      5
+    );
+    expect(env.maxTorqueAtPeakSpeedNm).toBe(0);
+    expect(env.isVoltageCompliant).toBe(false);
+  });
+
+  it('Wave 3 regressions: rest-to-rest S-Curve, Virtual Master camming, rotary knife, scope trace & Fanuc drives', () => {
+    // Rest-to-rest S-Curve starts & ends at 0 velocity without mid-loop branch flip
+    const scPts = simulateMotion(
+      [{ id: 's1', type: 'S-Curve', duration: 1.0, distance: 200, velocity: 0, accel: 0, decel: 0, jerk: 0, payload: 0, calcTarget: 'distance' }],
+      0.01,
+      'Time Based',
+      1,
+      null,
+      0,
+      1,
+      0,
+      undefined,
+      'Linear',
+      10
+    );
+    expect(scPts[0].vel).toBeCloseTo(0, 3);
+    expect(scPts[scPts.length - 1].vel).toBeCloseTo(0, 3);
+    expect(scPts[scPts.length - 1].pos).toBeCloseTo(200, 1);
+
+    // Virtual Master Camming works when masterProfileData === null
+    const vmPts = simulateMotion(
+      [{ id: 'c1', type: 'Dwell/Traverse', duration: 1.0, distance: 0, velocity: 0, accel: 0, decel: 0, jerk: 0, payload: 0, calcTarget: 'duration' }],
+      0.01,
+      'Camming',
+      1,
+      null,
+      0,
+      1,
+      0,
+      {
+        id: 'cam1',
+        name: 'TestCam',
+        masterRange: 360,
+        sectors: [{ id: 'sec1', masterStart: 0, masterEnd: 360, slaveStart: 0, slaveEnd: 100, law: 'Poly5' }]
+      },
+      'Linear',
+      10
+    );
+    expect(vmPts.length).toBeGreaterThan(10);
+    expect(vmPts[0].pos).toBeCloseTo(0, 2);
+    expect(vmPts[vmPts.length - 1].pos).toBeCloseTo(100, 1);
+
+    // Rotary knife matches L/C ratios < 1 and > 2 with sync zone
+    const rkShort = simulateRotaryKnifeProfile(200, 400, 600);
+    const rkLong = simulateRotaryKnifeProfile(900, 400, 600);
+    expect(rkShort.profile.some((pt) => pt.isSyncZone)).toBe(true);
+    expect(rkLong.profile.some((pt) => pt.isSyncZone)).toBe(true);
+    expect(rkShort.maxAngularVelocityRpm).toBeGreaterThan(rkLong.maxAngularVelocityRpm);
+
+    // Scope trace converts m/s to motor RPM and populates warnings
+    const csv = `time_s,vel [m/s]\n0,0\n0.1,1.0\n0.2,1.0\n0.3,0`;
+    const trace = parseScopeTraceCsv(csv, 'test.csv', 10, 5);
+    expect(trace.warnings.length).toBeGreaterThan(0);
+    expect(trace.peakVelocityRpm).toBeCloseTo((1000 * 60 * 5) / 10, -1);
+
+    // Also converts mm/s to motor RPM
+    const csvMm = `time [s],speed (mm/s)\n0,0\n0.1,100\n0.2,100\n0.3,0`;
+    const traceMm = parseScopeTraceCsv(csvMm, 'test_mm.csv', 10, 5);
+    expect(traceMm.peakVelocityRpm).toBeCloseTo((100 * 60 * 5) / 10, -1);
+
+    // Fanuc servo drives present in defaultDriveCatalog
+    expect(defaultDriveCatalog.some((d) => d.vendor === 'Fanuc')).toBe(true);
   });
 });

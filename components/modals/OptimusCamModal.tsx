@@ -23,7 +23,8 @@ import {
   computeFftSpectrum,
   generateInputShapedProfile,
   type FftSpectrumPoint,
-  type InputShaperResult
+  type InputShaperResult,
+  type ShaperType
 } from '../../utils/spectralAndElastodynamics';
 import {
   solveFourBarKinematics,
@@ -148,7 +149,7 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
   // --- TAB 3: Spectral & Input Shaping State ---
   const [naturalFreqHz, setNaturalFreqHz] = useState<number>(24);
   const [dampingRatio, setDampingRatio] = useState<number>(0.06);
-  const [shaperType, setShaperType] = useState<'ZV' | 'ZVD'>('ZVD');
+  const [shaperType, setShaperType] = useState<ShaperType>('ZVD');
 
   const fftSpectrum: FftSpectrumPoint[] = useMemo(() => {
     if (!isOpen || activeTab !== 'spectral_shaping') return [];
@@ -159,7 +160,7 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
 
   const inputShaperResult: InputShaperResult | null = useMemo(() => {
     if (!isOpen || activeTab !== 'spectral_shaping') return null;
-    const rawPoints = camResult.points.slice(0, 150).map((p) => ({
+    const rawPoints = camResult.points.map((p) => ({
       t: (p.masterThetaDeg / 360) * (60 / camRpm),
       pos: p.sMm,
       vel: p.velocityMmS,
@@ -219,6 +220,7 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
   const exportContent = useMemo(() => {
     if (!isOpen || activeTab !== 'cad_cam_export') return '';
     const pts = camResult.points.map((p) => ({ x: p.profileSurfaceX, y: p.profileSurfaceY }));
+    const camTablePts = camResult.points.map((p) => ({ x: p.masterThetaDeg, y: p.sMm }));
     switch (exportDialect) {
       case 'step':
         return generateStepAp242Cam(pts, 'Optimus_Cam_3D');
@@ -229,9 +231,9 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
       case 'gcode_heidenhain':
         return generateCncGCode(pts, 'Cam_Heid', { dialect: 'heidenhain_klartext' });
       case 'twincat_xml':
-        return generateTwinCatCamXml(pts, 'TC3_MasterCam');
+        return generateTwinCatCamXml(camTablePts, 'TC3_MasterCam');
       case 'siemens_xml':
-        return generateSiemensToCamXml(pts, 'TO_Cam_S71500T');
+        return generateSiemensToCamXml(camTablePts, 'TO_Cam_S71500T');
       case 'gcode_iso':
       default:
         return generateCncGCode(pts, 'Cam_ISO', { dialect: 'iso_standard' });
@@ -429,7 +431,7 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                     >
                       <option value="Poly5">Polynomial 5th Degree (Poly5) - C2 continuous</option>
                       <option value="Poly7">Polynomial 7th Degree (Poly7) - C3 continuous (Zero Snap)</option>
-                      <option value="Cycloidal">Cycloidal (Bestehorn) - Zero Jerk</option>
+                      <option value="Cycloidal">Cycloidal (Bestehorn) - Smooth C2 Acceleration</option>
                       <option value="ModifiedSine">Modified Sine (Gutman-Nolte) - High Speed</option>
                       <option value="ModifiedTrapezoid">Modified Trapezoid - Min Peak Acceleration</option>
                     </select>
@@ -937,28 +939,25 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                   <div>
                     <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1">Input Shaper Algorithm</label>
                     <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShaperType('ZV')}
-                        className={`py-1.5 rounded text-xs font-semibold border ${
-                          shaperType === 'ZV'
-                            ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-500 text-teal-700 dark:text-teal-300'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        ZV (2-Impulse)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShaperType('ZVD')}
-                        className={`py-1.5 rounded text-xs font-semibold border ${
-                          shaperType === 'ZVD'
-                            ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-500 text-teal-700 dark:text-teal-300'
-                            : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        ZVD (Robust 3-Impulse)
-                      </button>
+                      {([
+                        { id: 'ZV', label: 'ZV (2-Impulse)' },
+                        { id: 'ZVD', label: 'ZVD (3-Impulse)' },
+                        { id: 'ZVDD', label: 'ZVDD (4-Impulse)' },
+                        { id: 'EI', label: 'EI (Extra-Insensitive)' }
+                      ] as const).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setShaperType(opt.id)}
+                          className={`py-1.5 rounded text-xs font-semibold border ${
+                            shaperType === opt.id
+                              ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-500 text-teal-700 dark:text-teal-300'
+                              : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -1109,7 +1108,9 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                   </div>
 
                   <InteractiveChart
-                    xValues={dcBusResult.unalignedTotalPowerKw.map((_, i) => i)}
+                    xValues={dcBusResult.unalignedTotalPowerKw.map((_, i) =>
+                      parseFloat(((i / Math.max(1, dcBusResult.unalignedTotalPowerKw.length - 1)) * (60 / camRpm)).toFixed(3))
+                    )}
                     series={[
                       {
                         id: 'unaligned',
@@ -1128,7 +1129,8 @@ export const OptimusCamModal: React.FC<OptimusCamModalProps> = ({ isOpen, onClos
                         strokeWidth: 2.5
                       }
                     ]}
-                    xLabel="Phase Grid Sample"
+                    xLabel="Cycle Time"
+                    xUnit="s"
                     yLabel="Total Power"
                     yUnit="kW"
                     height={260}
